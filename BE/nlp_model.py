@@ -50,18 +50,16 @@ class CustomMedicalCaptioner(nn.Module):
     def __init__(self, embed_size, hidden_size, vocab_size, encoder_weights_path, model_name='densenet121'):
         super(CustomMedicalCaptioner, self).__init__()
 
-        # 💡 Універсально завантажуємо ту модель, яку передали в пайплайн
         self.encoder = MIMICModel(model_name=model_name, num_classes=14, pretrained=False)
         self.encoder.load_state_dict(torch.load(encoder_weights_path, map_location='cpu', weights_only=True),
                                      strict=False)
 
-        # Автоматично визначаємо розмір (DenseNet=1024, ResNet50=2048)
         with torch.no_grad():
             dummy = torch.randn(1, 3, 320, 320)
             feat = self.encoder.backbone(dummy)
             encoder_out_features = feat.shape[1]
 
-        print(f"🤖 NLP модуль успішно адаптувався під {model_name}: вихідний розмір = {encoder_out_features}")
+        print(f"NLP module successfully adapted to {model_name}: output size = {encoder_out_features}")
 
         self.feature_projection = nn.Linear(encoder_out_features + 14, embed_size)
         self.decoder = RNNDecoder(embed_size, hidden_size, vocab_size)
