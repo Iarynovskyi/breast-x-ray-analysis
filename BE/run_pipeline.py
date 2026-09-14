@@ -15,17 +15,6 @@ plt.rcParams['font.family'] = 'DejaVu Sans'
 plt.rcParams['font.size'] = 10
 
 
-def get_next_run_dir(base_dir="data/experiments"):
-    os.makedirs(base_dir, exist_ok=True)
-    existing_runs = [d for d in os.listdir(base_dir) if d.startswith("run_")]
-    run_numbers = [int(d.split("_")[1]) for d in existing_runs if d.split("_")[1].isdigit()]
-    next_num = max(run_numbers, default=0) + 1
-    run_name = f"run_{next_num:03d}"
-    run_dir = os.path.join(base_dir, run_name)
-    os.makedirs(run_dir, exist_ok=True)
-    return run_name, run_dir
-
-
 def plot_experiment(cv_history, nlp_history, run_dir, model_name):
     if nlp_history is None:
         fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(12, 7), dpi=300)

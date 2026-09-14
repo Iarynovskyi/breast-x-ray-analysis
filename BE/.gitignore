@@ -1,0 +1,12 @@
+.aider*
+*.jpg
+*.png
+*.txt
+.venv
+.idea
+.env
+__pycache__
+data
+runs
+weights
+archive_experiments
