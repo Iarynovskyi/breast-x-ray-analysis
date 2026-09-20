@@ -1,7 +1,8 @@
+import sys
 import os
-import json
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 import torch.optim as optim
 from torch.utils.data import DataLoader
 from sklearn.metrics import roc_auc_score
@@ -13,7 +14,7 @@ script_dir = os.path.dirname(os.path.abspath(__file__))
 project_root = os.path.dirname(script_dir) if "scripts" in script_dir else script_dir
 sys.path.append(project_root)
 
-from main import MIMICDataset, get_transforms, preprocess_labels
+from main import MIMICDataset, get_transforms, load_and_clean_labels, masked_auroc_per_class
 from cv_model import MIMICModel
 
 ALL_LABELS = [
@@ -24,66 +25,92 @@ ALL_LABELS = [
 ]
 
 
-def train_asl(model_name='densenet121', num_epochs=12, batch_size=16, lr=1e-4, weight_decay=1e-4, dropout=0.2):
+def train_asl(model_name='xrv_densenet121', num_epochs=15, batch_size=16, lr=5e-5,
+              weight_decay=1e-4, dropout=0.2, seed=42, freeze_backbone_always=False):
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+    import random; random.seed(seed)
+
     device = torch.device(
         "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
-    print(f"\n[1/4] Training CV MODEL: {model_name.upper()}")
-    print(f"Parameters: LR={lr} | WD={weight_decay} | Dropout={dropout} | Epochs={num_epochs} | Batch={batch_size}")
+    print(f"\n[1/4] 🚀 ЧИСТЕ ТРЕНУВАННЯ (Maskable BCE + Linear Probing)")
+    print(f"Модель: {model_name.upper()} | Base LR={lr} | Епох: {num_epochs}")
 
     weights_dir = os.path.join(project_root, 'weights')
     os.makedirs(weights_dir, exist_ok=True)
-    best_weights_path = os.path.join(weights_dir, f'best_{model_name}.pth')
+    best_weights_path = os.path.join(weights_dir, 'strict_curriculum_weights.pth')
 
-    train_csv = os.path.join(project_root, 'data', 'strict_train.csv')
-    val_csv = os.path.join(project_root, 'data', 'strict_val.csv')
+    train_df = load_and_clean_labels(os.path.join(project_root, 'data', 'strict_train.csv'))
+    val_df = load_and_clean_labels(os.path.join(project_root, 'data', 'strict_val.csv'))
 
-    train_df = preprocess_labels(pd.read_csv(train_csv))
-    val_df = preprocess_labels(pd.read_csv(val_csv))
+    is_xrv = (model_name == 'xrv_densenet121')
+    train_dataset = MIMICDataset(train_df, image_dir=project_root,
+                                 transform=get_transforms(is_train=True, is_xrv=is_xrv))
+    val_dataset = MIMICDataset(val_df, image_dir=project_root, transform=get_transforms(is_train=False, is_xrv=is_xrv))
 
-    train_dataset = MIMICDataset(train_df, image_dir=project_root, transform=get_transforms(is_train=True))
-    val_dataset = MIMICDataset(val_df, image_dir=project_root, transform=get_transforms(is_train=False))
-
-    train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True)
-    val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False)
-
-    positives = train_df[ALL_LABELS].sum().values
-    negatives = len(train_df) - positives
-    pos_weight = negatives / (positives + 1e-5)
-    pos_weight_tensor = torch.clamp(torch.tensor(pos_weight, dtype=torch.float32).to(device), max=2.5)
-    criterion = nn.BCEWithLogitsLoss(pos_weight=pos_weight_tensor)
+    # ❗ ПРИСКОРЕННЯ: Вмикаємо багатопотоковість для Mac
+    num_workers = min(6, os.cpu_count() or 0)
+    train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True, num_workers=num_workers,
+                              pin_memory=True, persistent_workers=(num_workers > 0),
+                              prefetch_factor=4 if num_workers > 0 else None)
+    val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False, num_workers=num_workers,
+                            pin_memory=True, persistent_workers=(num_workers > 0),
+                            prefetch_factor=4 if num_workers > 0 else None)
+    # Рахуємо ваги класів, ігноруючи -1 (невизначеності)
+    valid_positives = (train_df[ALL_LABELS] == 1.0).sum().values
+    valid_negatives = (train_df[ALL_LABELS] == 0.0).sum().values
+    pos_weight = valid_negatives / (valid_positives + 1e-5)
+    pos_weight_tensor = torch.clamp(torch.tensor(pos_weight, dtype=torch.float32).to(device), max=3.5)
 
     model = MIMICModel(model_name=model_name, num_classes=14, pretrained=True, dropout=dropout).to(device)
 
+    print("\nПрогрів класифікатора (Епохи 1-2)...")
     for param in model.backbone.parameters(): param.requires_grad = False
-    for param in model.classifier.parameters(): param.requires_grad = True
-
     optimizer = optim.AdamW(filter(lambda p: p.requires_grad, model.parameters()), lr=lr * 5, weight_decay=weight_decay)
 
     best_auroc = 0.0
     history = {'train_loss': [], 'val_loss': [], 'val_auroc': []}
     unfrozen = False
+    scheduler = None
+    patience = 4
+    epochs_without_improvement = 0
 
     for epoch in range(num_epochs):
         if epoch == 2 and not unfrozen:
-            print(f"\nFine-tuning the entire {model_name} model...")
+            print("\n🔥 Розморожуємо Backbone для Fine-Tuning (дискримінативні LR)...")
             for param in model.parameters(): param.requires_grad = True
-            optimizer = optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
+            optimizer = optim.AdamW([
+                {'params': model.backbone.parameters(), 'lr': lr * 0.1, 'weight_decay': weight_decay * 3},
+                {'params': model.classifier.parameters(), 'lr': lr, 'weight_decay': weight_decay},
+            ])
             scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=(num_epochs - 2), eta_min=1e-6)
             unfrozen = True
 
         model.train()
         train_loss = 0.0
-        loop = tqdm(train_loader, leave=False, desc=f"{model_name} Ep {epoch + 1}/{num_epochs}")
+        loop = tqdm(train_loader, leave=False, desc=f"Ep {epoch + 1}/{num_epochs}")
+
         for images, labels in loop:
             images, labels = images.to(device), labels.to(device)
+
+            # ❗ ФІКС: MASKABLE BCE (Ігноруємо мітки -1)
+            mask = (labels != -1).float()
+            # Тимчасово замінюємо -1 на 0 для розрахунку (все одно вони замаскуються)
+            clean_labels = torch.where(labels == -1, torch.zeros_like(labels), labels)
+
             optimizer.zero_grad()
             outputs = model(images)
-            loss = criterion(outputs, labels)
+
+            loss = F.binary_cross_entropy_with_logits(outputs, clean_labels, pos_weight=pos_weight_tensor,
+                                                      reduction='none')
+            # Застосовуємо маску (штрафуємо тільки за впевнені 1 та 0)
+            loss = (loss * mask).sum() / mask.sum().clamp(min=1)
+
             loss.backward()
             optimizer.step()
             train_loss += loss.item()
 
-        avg_train = train_loss / len(train_loader)
+        avg_train_loss = train_loss / len(train_loader)
 
         model.eval()
         val_loss = 0.0
@@ -92,55 +119,74 @@ def train_asl(model_name='densenet121', num_epochs=12, batch_size=16, lr=1e-4, w
         with torch.no_grad():
             for images, labels in val_loader:
                 images, labels = images.to(device), labels.to(device)
+
+                mask = (labels != -1).float()
+                clean_labels = torch.where(labels == -1, torch.zeros_like(labels), labels)
+
                 outputs = model(images)
-                val_loss += criterion(outputs, labels).item()
+                loss = F.binary_cross_entropy_with_logits(outputs, clean_labels, pos_weight=pos_weight_tensor,
+                                                          reduction='none')
+                val_loss += ((loss * mask).sum() / mask.sum().clamp(min=1)).item()
+
+                # Зберігаємо для AUROC тільки впевнені мітки (відкидаємо -1)
                 all_labels.append(labels.cpu().numpy())
                 all_preds.append(torch.sigmoid(outputs).cpu().numpy())
 
-        avg_val = val_loss / len(val_loader)
+        avg_val_loss = val_loss / len(val_loader)
         all_labels, all_preds = np.vstack(all_labels), np.vstack(all_preds)
 
-        auroc_scores = [roc_auc_score(all_labels[:, i], all_preds[:, i]) for i in range(14) if
-                        len(np.unique(all_labels[:, i])) > 1]
-        mean_auroc = float(np.mean(auroc_scores)) if auroc_scores else 0.0
+        from main import masked_auroc_per_class
+        per_class = masked_auroc_per_class(all_labels, all_preds, ALL_LABELS)
+        auroc_scores = [v for v in per_class.values() if v is not None]
+        mean_auroc = np.mean(auroc_scores) if auroc_scores else 0.0
 
-        history['train_loss'].append(avg_train)
-        history['val_loss'].append(avg_val)
+        history['train_loss'].append(avg_train_loss)
+        history['val_loss'].append(avg_val_loss)
         history['val_auroc'].append(mean_auroc)
 
         print(
-            f"Epoch {epoch + 1:2d}/{num_epochs} | Train Loss: {avg_train:.4f} | Val Loss: {avg_val:.4f} | Mean AUROC: {mean_auroc:.4f}")
+            f"Епоха {epoch + 1:2d}/{num_epochs} | Train Loss: {avg_train_loss:.4f} | Val Loss: {avg_val_loss:.4f} | Mean AUROC: {mean_auroc:.4f}")
 
+        # ЗБЕРЕЖЕННЯ НАЙКРАЩОЇ МОДЕЛІ (Без SWA)
         if mean_auroc > best_auroc:
             best_auroc = mean_auroc
             torch.save(model.state_dict(), best_weights_path)
-            # Duplicate to standard name for backend
-            torch.save(model.state_dict(), os.path.join(weights_dir, 'strict_curriculum_weights.pth'))
-            print(f"  Best AUROC: {best_auroc:.4f}")
+            print(f"  ⭐ Збережено рекорд AUROC: {best_auroc:.4f}")
+            epochs_without_improvement = 0
+        else:
+            epochs_without_improvement += 1
+            if epochs_without_improvement >= patience:
+                print(f"\n⏹️ Early stopping: {patience} епохи без покращення val AUROC")
+                break
 
-        if unfrozen: scheduler.step()
+        if unfrozen and scheduler is not None: scheduler.step()
 
-    # Final test
-    print("\nFinal test on hold-out set (10%)...")
+    # ФІНАЛЬНИЙ ТЕСТ НА 10%
+    print("\n🔍 Фінальний іспит на сліпих 10% (Hold-out Test)...")
     model.load_state_dict(torch.load(best_weights_path, map_location=device, weights_only=True))
     model.eval()
 
-    test_csv = os.path.join(project_root, 'data', 'strict_test.csv')
-    test_df = preprocess_labels(pd.read_csv(test_csv))
-    test_dataset = MIMICDataset(test_df, image_dir=project_root, transform=get_transforms(is_train=False))
-    test_loader = DataLoader(test_dataset, batch_size=batch_size, shuffle=False)
+    test_df = load_and_clean_labels(os.path.join(project_root, 'data', 'strict_test.csv'))
+    test_dataset = MIMICDataset(test_df, image_dir=project_root,
+                                transform=get_transforms(is_train=False, is_xrv=is_xrv))
+    test_loader = DataLoader(test_dataset, batch_size=16, shuffle=False)
 
     test_labels, test_preds = [], []
     with torch.no_grad():
         for images, labels in test_loader:
-            test_labels.append(labels.numpy())
-            test_preds.append(torch.sigmoid(model(images.to(device))).cpu().numpy())
+            outputs = model(images.to(device))
+            test_labels.append(labels.numpy())  # оригінальні мітки, з -1
+            test_preds.append(torch.sigmoid(outputs).cpu().numpy())
 
     test_labels, test_preds = np.vstack(test_labels), np.vstack(test_preds)
-    test_scores = [roc_auc_score(test_labels[:, i], test_preds[:, i]) for i in range(14) if
-                   len(np.unique(test_labels[:, i])) > 1]
+    from main import masked_auroc_per_class
+    per_class_test = masked_auroc_per_class(test_labels, test_preds, ALL_LABELS)
+    test_scores = [v for v in per_class_test.values() if v is not None]
 
     history['final_test_auroc'] = float(np.mean(test_scores))
-    print(f"Final Hold-out AUROC ({model_name}): {history['final_test_auroc']:.4f}")
+    history['per_class_test_auroc'] = per_class_test  # ← зберігай, знадобиться для таблиці в дипломі
+    print("\n📊 Per-class Test AUROC:")
+    for name, val in per_class_test.items():
+        print(f"  {name:<28}: {val:.4f}" if val is not None else f"  {name:<28}: н/д")
 
     return history

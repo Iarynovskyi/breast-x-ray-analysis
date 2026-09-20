@@ -3,7 +3,7 @@ import os
 
 
 def check_ground_truth():
-    target_dicom = "5646fa37-c3ac1aa2-cc4eaab9-3c9f7031-30c734fe"
+    target_dicom = "bf144982-b6cf15ac-2f1426e3-86d41d0f-bccf15b3"
 
     print(f"\n{'=' * 80}")
     print(f"DETECTOR OF TRUTH FOR IMAGE: {target_dicom}.jpg")

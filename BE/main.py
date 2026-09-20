@@ -93,6 +93,11 @@ class MIMICDataset(Dataset):
         if image is None:
             raise FileNotFoundError(f"Не вдалося знайти фото: {img_path}")
 
+        # Захист від обрізаних/пошкоджених JPEG (cv2 не кидає None на них!)
+        h, w = image.shape[:2]
+        if h < 100 or w < 100:
+            raise ValueError(f"Підозріло мале/бите зображення: {img_path} ({h}x{w})")
+
         image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
 
         labels_arr = row[self.labels].values.astype(np.float32)
@@ -105,26 +110,43 @@ class MIMICDataset(Dataset):
         return image, labels_tensor
 
 
-def get_transforms(is_train=True):
+def get_transforms(is_train=True, is_xrv=False):
     """ Повертає аугментації для тренування або валідації """
-    if is_train:
-        return A.Compose([
-            A.Resize(320, 320),
-            A.CLAHE(clip_limit=2.0, tile_grid_size=(8, 8), p=1.0),
-            A.Rotate(limit=15, p=0.5),
-            A.HorizontalFlip(p=0.5),
-            A.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225)),
-            A.RandomBrightnessContrast(brightness_limit=0.15, contrast_limit=0.15, p=0.5),
-            ToTensorV2()
-        ])
+    if is_xrv:
+        if is_train:
+            return A.Compose([
+                A.LongestMaxSize(max_size=256),
+                A.PadIfNeeded(256, 256, border_mode=cv2.BORDER_CONSTANT, fill=0),
+                A.Affine(translate_percent=(-0.05, 0.05), scale=(0.90, 1.10), rotate=(-10, 10),
+                         cval=0, mode=cv2.BORDER_CONSTANT, p=0.7),
+                A.RandomBrightnessContrast(brightness_limit=0.15, contrast_limit=0.15, p=0.5),
+                A.CenterCrop(224, 224),
+                ToTensorV2()
+            ])
+        else:
+            return A.Compose([
+                A.LongestMaxSize(max_size=256),
+                A.PadIfNeeded(256, 256, border_mode=cv2.BORDER_CONSTANT, fill=0),
+                A.CenterCrop(224, 224),
+                ToTensorV2()
+            ])
+        # Звичайний режим з CLAHE для ImageNet-моделей (DenseNet, ResNet)
     else:
-        return A.Compose([
-            A.Resize(320, 320),
-            A.CLAHE(clip_limit=2.0, tile_grid_size=(8, 8), p=1.0),
-            A.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225)),
-            A.RandomBrightnessContrast(brightness_limit=0.15, contrast_limit=0.15, p=0.5),
-            ToTensorV2()
-        ])
+        if is_train:
+            return A.Compose([
+                A.Resize(320, 320),
+                A.CLAHE(clip_limit=2.0, tile_grid_size=(8, 8), p=1.0),
+                A.Rotate(limit=15, p=0.5),
+                A.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225)),
+                ToTensorV2()
+            ])
+        else:
+            return A.Compose([
+                A.Resize(320, 320),
+                A.CLAHE(clip_limit=2.0, tile_grid_size=(8, 8), p=1.0),
+                A.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225)),
+                ToTensorV2()
+            ])
 
 
 def show_batch(images, labels):
@@ -142,6 +164,40 @@ def show_batch(images, labels):
     plt.title("Випадкові 4 рентгени з батчу")
     plt.show()
 
+def load_and_clean_labels(csv_path):
+    """
+    Уніфікована обробка міток для ВСІХ скриптів (train/val/test/thresholds/eval).
+    NaN -> 0.0, а -1 (невизначено) ЗАЛИШАЄТЬСЯ як -1 і маскується там, де рахуються метрики.
+    НІКОЛИ не використовуй тут preprocess_labels (U-Ones) — вона застаріла.
+    """
+    chexpert_labels = [
+        'Atelectasis', 'Cardiomegaly', 'Consolidation', 'Edema',
+        'Enlarged Cardiomediastinum', 'Fracture', 'Lung Lesion',
+        'Lung Opacity', 'No Finding', 'Pleural Effusion',
+        'Pleural Other', 'Pneumonia', 'Pneumothorax', 'Support Devices'
+    ]
+    df = pd.read_csv(csv_path) if isinstance(csv_path, str) else csv_path
+    df[chexpert_labels] = df[chexpert_labels].fillna(0.0)
+    return df
+
+
+def masked_auroc_per_class(all_labels, all_preds, label_names):
+    """
+    Рахує AUROC по кожному класу, ВИКЛЮЧАЮЧИ рядки з -1 (а не занулюючи їх).
+    Повертає dict {назва: auroc або None}.
+    """
+    from sklearn.metrics import roc_auc_score
+    results = {}
+    for i, name in enumerate(label_names):
+        y_true = all_labels[:, i]
+        y_prob = all_preds[:, i]
+        mask = (y_true != -1)
+        yt, yp = y_true[mask], y_prob[mask]
+        if len(np.unique(yt)) < 2:
+            results[name] = None
+        else:
+            results[name] = float(roc_auc_score(yt, yp))
+    return results
 
 if __name__ == "__main__":
     print("\n--- СИСТЕМА УПРАВЛІННЯ ДАТАСЕТОМ ---")

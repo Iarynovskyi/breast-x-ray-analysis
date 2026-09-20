@@ -83,11 +83,12 @@ def get_experiment_dir(model_name):
 def main():
     parser = argparse.ArgumentParser(description="MediScan AI Master Pipeline")
     parser.add_argument('--model', type=str, default='densenet121',
-                        choices=['densenet121', 'resnet50', 'efficientnet_b0'], help="Model architecture")
+                        choices=['densenet121', 'resnet50', 'efficientnet_b0', 'xrv_densenet121'], help="Model architecture")
     parser.add_argument('--epochs', type=int, default=12, help="Number of epochs for CV")
     parser.add_argument('--batch-size', type=int, default=16, help="Batch size")
     parser.add_argument('--lr', type=float, default=1e-4, help="Learning Rate")
     parser.add_argument('--skip-nlp', action='store_true', help="Skip NLP training (only CV)")
+    parser.add_argument('--seed', type=int, default=42, help="Random seed for reproducibility")
     parser.add_argument('--skip-data-prep', action='store_true', help="Do not re-split the dataset")
     args = parser.parse_args()
 
@@ -106,7 +107,8 @@ def main():
         model_name=args.model,
         num_epochs=args.epochs,
         batch_size=args.batch_size,
-        lr=args.lr
+        lr=args.lr,
+        seed=args.seed
     )
 
     thresholds = find_optimal_thresholds(model_name=args.model)

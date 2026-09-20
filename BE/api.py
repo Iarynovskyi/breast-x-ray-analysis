@@ -66,8 +66,10 @@ def load_systems():
     device = torch.device(
         "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
 
-    model_name = "resnet50" if os.path.exists('weights/best_resnet50.pth') else "densenet121"
-    weights_filename = f"best_{model_name}.pth" if model_name == "resnet50" else "strict_curriculum_weights.pth"
+    # 💡 1. Фіксуємо нашого НАЙКРАЩОГО ЧЕМПІОНА: xrv_densenet121
+    model_name = "xrv_densenet121"
+    weights_filename = "strict_curriculum_weights.pth"
+    print(f"🧠 API завантажує чемпіона: {model_name} з вагами {weights_filename}")
 
     cv_model = MIMICModel(model_name=model_name, num_classes=14, pretrained=False)
     cv_model.load_state_dict(torch.load(f'weights/{weights_filename}', map_location=device, weights_only=True))
@@ -94,7 +96,9 @@ def prepare_image(image_bytes):
     image_cv = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
     if image_cv is None: raise ValueError("Invalid image")
     image_rgb = cv2.cvtColor(image_cv, cv2.COLOR_BGR2RGB)
-    transform = get_transforms(is_train=False)
+
+    # 💡 2. Вмикаємо рідний режим без CLAHE у розмірі 224x224:
+    transform = get_transforms(is_train=False, is_xrv=True)
     return transform(image=image_rgb)['image'].unsqueeze(0).to(device)
 
 
@@ -102,8 +106,7 @@ def generate_text_report(image_tensor):
     with torch.no_grad():
         cv_logits = nlp_model.encoder(image_tensor)
         cv_probs = torch.sigmoid(cv_logits)
-        visual_features = torch.nn.functional.adaptive_avg_pool2d(nlp_model.encoder.model.features(image_tensor),
-                                                                  (1, 1)).flatten(1)
+        visual_features = nlp_model.extract_visual_features(image_tensor)
 
         combined_features = torch.cat((visual_features, cv_probs), dim=1)
         mapped_features = nlp_model.feature_projection(combined_features)

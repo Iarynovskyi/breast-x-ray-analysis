@@ -9,12 +9,15 @@ from torch.utils.data import Dataset, DataLoader
 from torch.nn.utils.rnn import pad_sequence
 from tqdm import tqdm
 
+# Налаштовуємо шляхи
 script_dir = os.path.dirname(os.path.abspath(__file__))
 project_root = os.path.dirname(script_dir) if "scripts" in script_dir else script_dir
 sys.path.append(project_root)
 
+# 💡 Нові оновлені імпорти!
 from main import get_transforms
 from nlp_model import Vocabulary, CustomMedicalCaptioner
+from cv_model import MIMICModel
 
 
 class CustomMultimodalDataset(Dataset):
@@ -31,14 +34,18 @@ class CustomMultimodalDataset(Dataset):
         img_path = os.path.join(project_root, row['jpg_path'])
         image = cv2.imread(img_path)
         image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-        if self.transform: image = self.transform(image=image)['image']
+
+        if self.transform:
+            image = self.transform(image=image)['image']
+
         caption = str(row['full_report'])
         numericalized = [self.vocab.stoi["<SOS>"]] + self.vocab.numericalize(caption)
         return image, torch.tensor(numericalized)
 
 
 class MyCollate:
-    def __init__(self, pad_idx): self.pad_idx = pad_idx
+    def __init__(self, pad_idx):
+        self.pad_idx = pad_idx
 
     def __call__(self, batch):
         imgs = torch.cat([item[0].unsqueeze(0) for item in batch], dim=0)
@@ -49,7 +56,7 @@ class MyCollate:
 def train_nlp(num_epochs=10, model_name='densenet121'):
     device = torch.device(
         "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
-    print(f"\n[3/4] (LSTM SCRIBE)...")
+    print(f"\n[3/4] 📝 ТРЕНУВАННЯ МОВНОГО ДЕКОДЕРА (LSTM SCRIBE) ДЛЯ {model_name.upper()}...")
 
     csv_path = os.path.join(project_root, 'data', 'multimodal_dataset.csv')
     df = pd.read_csv(csv_path)
@@ -59,7 +66,13 @@ def train_nlp(num_epochs=10, model_name='densenet121'):
     vocab = Vocabulary(freq_threshold=3)
     vocab.build_vocabulary(df['full_report'].tolist())
 
-    dataset = CustomMultimodalDataset(csv_file=csv_path, vocab=vocab, transform=get_transforms(is_train=True))
+    # 💡 Враховуємо XRV специфіку:
+    is_xrv = (model_name == 'xrv_densenet121')
+    dataset = CustomMultimodalDataset(
+        csv_file=csv_path,
+        vocab=vocab,
+        transform=get_transforms(is_train=True, is_xrv=is_xrv)
+    )
     pad_idx = vocab.stoi["<PAD>"]
 
     train_size = int(0.9 * len(dataset))
@@ -68,10 +81,14 @@ def train_nlp(num_epochs=10, model_name='densenet121'):
     train_loader = DataLoader(train_dataset, batch_size=16, shuffle=True, collate_fn=MyCollate(pad_idx=pad_idx))
     val_loader = DataLoader(val_dataset, batch_size=16, shuffle=False, collate_fn=MyCollate(pad_idx=pad_idx))
 
+    # Передаємо model_name у модель, щоб вона сама виставила правильний розмір (1024 або 2048)
     encoder_path = os.path.join(project_root, 'weights', 'strict_curriculum_weights.pth')
     model = CustomMedicalCaptioner(256, 512, len(vocab), encoder_path, model_name=model_name).to(device)
 
-    for param in model.encoder.parameters(): param.requires_grad = False
+    # Заморожуємо зір, вчимо лише міст і текст
+    for param in model.encoder.parameters():
+        param.requires_grad = False
+
     criterion = nn.CrossEntropyLoss(ignore_index=pad_idx)
     optimizer = optim.AdamW(filter(lambda p: p.requires_grad, model.parameters()), lr=3e-4)
 
@@ -104,12 +121,14 @@ def train_nlp(num_epochs=10, model_name='densenet121'):
         nlp_history['train_loss'].append(avg_train)
         nlp_history['val_loss'].append(avg_val)
 
-        print(f"NLP Epoch {epoch + 1}: Train Loss: {avg_train:.4f} | Val Loss: {avg_val:.4f}")
+        print(f"NLP Епоха {epoch + 1:2d}: Train Loss: {avg_train:.4f} | Val Loss: {avg_val:.4f}")
 
     save_path = os.path.join(project_root, 'weights', 'custom_nlp_weights.pth')
     torch.save(model.state_dict(), save_path)
-    print("Weights saved to")
+    print("✅ Ваги мовної моделі збережено!")
+
     return nlp_history
+
 
 if __name__ == "__main__":
     train_nlp()
