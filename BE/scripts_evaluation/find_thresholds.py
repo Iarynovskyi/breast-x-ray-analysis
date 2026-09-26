@@ -5,7 +5,7 @@ import numpy as np
 import json
 import pandas as pd
 from torch.utils.data import DataLoader
-from sklearn.metrics import roc_curve
+from sklearn.metrics import roc_curve, precision_recall_curve
 
 script_dir = os.path.dirname(os.path.abspath(__file__))
 project_root = os.path.dirname(script_dir) if "scripts" in script_dir else script_dir
@@ -22,12 +22,11 @@ ALL_LABELS = [
 ]
 
 
-def find_optimal_thresholds(model_name='xrv_densenet121'):
+def find_optimal_thresholds(model_name='convnext_tiny'):
     device = torch.device(
         "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
     print(f"\n[2/4] ⚖️ КАЛІБРУВАННЯ ПОРОГІВ (Youden's J) ДЛЯ {model_name.upper()}...")
 
-    # ❗ КАЛІБРУЄМО ПО ВСІЙ БАЗІ, ЩОБ ГАРАНТУВАТИ ДОСТАТНЮ КІЛЬКІСТЬ ХВОРИХ
     csv_path = os.path.join(project_root, 'data', 'strict_val.csv')
     df = pd.read_csv(csv_path)
     existing = df['jpg_path'].apply(lambda x: os.path.exists(os.path.join(project_root, x)))
@@ -39,12 +38,10 @@ def find_optimal_thresholds(model_name='xrv_densenet121'):
 
     model = MIMICModel(model_name=model_name, num_classes=14, pretrained=False)
     weights_path = os.path.join(project_root, 'weights', 'strict_curriculum_weights.pth')
-    missing, unexpected = model.load_state_dict(
-        torch.load(weights_path, map_location=device, weights_only=True), strict=False)
-    assert not missing and not unexpected, f"Ваги завантажились неправильно! missing={missing}, unexpected={unexpected}"
+    model.load_state_dict(torch.load(weights_path, map_location=device, weights_only=True))
     model.to(device).eval()
 
-    print(f"Збираємо передбачення для {len(df)} фотографій...")
+    print(f"Збираємо передбачення для {len(df)} фотографій валідації...")
     all_labels, all_preds = [], []
     with torch.no_grad():
         for images, labels in loader:
@@ -55,7 +52,7 @@ def find_optimal_thresholds(model_name='xrv_densenet121'):
     all_labels = np.vstack(all_labels)
     all_preds = np.vstack(all_preds)
 
-    print("\n--- Розраховані гармонійні пороги (Youden's J Statistic) ---")
+    print("\n--- Розраховані чесні пороги ---")
     optimal_thresholds = {}
 
     for i, disease in enumerate(ALL_LABELS):
@@ -67,25 +64,35 @@ def find_optimal_thresholds(model_name='xrv_densenet121'):
             optimal_thresholds[disease] = 0.50
             continue
 
-        fpr, tpr, thresholds_roc = roc_curve(y_true, y_probs)
-        j_scores = tpr - fpr
+        if disease == 'No Finding':
+            # ЄДИНЕ ШТУЧНЕ ОБМЕЖЕННЯ:
+            # Для "Здоровий" оптимізуємо точність і ставимо клінічну підлогу не менше 35%
+            precision, recall, thresholds_pr = precision_recall_curve(y_true, y_probs)
+            f_scores = (1 + 0.5**2) * (precision * recall) / ((0.5**2 * precision) + recall + 1e-8)
+            best_idx = np.argmax(f_scores[:-1])
+            best_thresh = float(thresholds_pr[best_idx])
+            best_thresh = float(np.clip(best_thresh, 0.35, 0.95))
+            tag = " [Клінічний захист >= 35%]"
+        else:
+            # 100% ЧИСТА МАТЕМАТИКА (YOUDEN'S J): скільки дасть формула, стільки й буде!
+            fpr, tpr, thresholds_roc = roc_curve(y_true, y_probs)
+            j_scores = tpr - fpr
+            best_idx = np.argmax(j_scores)
+            best_thresh = float(thresholds_roc[best_idx])
+            # Лише технічний захист від крайнощів 0% і 100%
+            best_thresh = float(np.clip(best_thresh, 0.01, 0.99))
+            tag = ""
 
-        best_idx = np.argmax(j_scores)
-        best_thresh = float(thresholds_roc[best_idx])
-
-        # БЕЗ ЖОРСТКИХ ОБМЕЖЕНЬ! Тільки захист від повного нуля або одиниці.
-        best_thresh = float(np.clip(best_thresh, 0.05, 0.95))
         optimal_thresholds[disease] = round(best_thresh, 4)
-
-        print(f" {disease:<28}: Поріг = {best_thresh * 100:>4.1f}%")
+        print(f" {disease:<28}: Поріг = {best_thresh * 100:>4.1f}%{tag}")
 
     json_path = os.path.join(project_root, 'data', 'optimal_thresholds.json')
     with open(json_path, 'w') as f:
         json.dump(optimal_thresholds, f, indent=4)
 
-    print(f"\n✅ Ідеальні пороги збережено у {json_path}")
+    print(f"\n✅ Пороги успішно збережено у {json_path}")
     return optimal_thresholds
 
 
 if __name__ == "__main__":
-    find_optimal_thresholds(model_name='xrv_densenet121')
+    find_optimal_thresholds(model_name='convnext_tiny')

@@ -13,7 +13,7 @@ sys.path.append(project_root)
 
 from cv_model import MIMICModel
 from main import MIMICDataset, get_transforms, load_and_clean_labels
-from sklearn.metrics import average_precision_score
+from sklearn.metrics import average_precision_score, roc_auc_score
 
 ALL_LABELS = [
     'Atelectasis', 'Cardiomegaly', 'Consolidation', 'Edema',
@@ -120,9 +120,15 @@ def evaluate_detailed(model_name='densenet121', weights_file='strict_curriculum_
         })
 
     mean_auroc = np.mean(auroc_list)
+    weighted_auc = roc_auc_score(test_labels, test_preds, average='weighted')
+    macro_auc = roc_auc_score(test_labels, test_preds, average='macro')
+
     print("-" * 115)
     print(f"{'СЕРЕДНІЙ ПОКАЗНИК (MACRO)':<23} | {mean_auroc:6.4f} |")
     print("=" * 115)
+
+    print(f"Macro AUROC:    {macro_auc:.4f}")
+    print(f"Weighted AUROC: {weighted_auc:.4f}")
 
     # Зберігаємо у красивий JSON для таблиці в дипломі
     out_dir = os.path.join(project_root, 'data', 'interesting', 'test_detailed_metrics')
@@ -135,4 +141,4 @@ def evaluate_detailed(model_name='densenet121', weights_file='strict_curriculum_
 
 if __name__ == "__main__":
     # За замовчуванням тестуємо нашу найкращу модель run_006
-    evaluate_detailed(model_name='xrv_densenet121', weights_file='strict_curriculum_weights.pth')
+    evaluate_detailed(model_name='convnext_tiny', weights_file='strict_curriculum_weights.pth')

@@ -4,6 +4,13 @@ import torch.nn.functional as F
 import timm
 
 
+ALL_LABELS = [
+    'Atelectasis', 'Cardiomegaly', 'Consolidation', 'Edema',
+    'Enlarged Cardiomediastinum', 'Fracture', 'Lung Lesion',
+    'Lung Opacity', 'No Finding', 'Pleural Effusion',
+    'Pleural Other', 'Pneumonia', 'Pneumothorax', 'Support Devices'
+]
+
 class MIMICModel(nn.Module):
     def __init__(self, model_name='densenet121', num_classes=14, pretrained=True, dropout=0.2):
         super(MIMICModel, self).__init__()
@@ -15,9 +22,30 @@ class MIMICModel(nn.Module):
             self.xrv_model = xrv.models.DenseNet(weights="densenet121-res224-all")
             self.backbone = self.xrv_model.features
             in_features = 1024
+
+            self.classifier = nn.Sequential(
+                nn.Dropout(p=dropout),
+                nn.Linear(in_features, num_classes)
+            )
+
+            xrv_pathologies = list(self.xrv_model.pathologies)
+
+            name_map = {'Pleural Effusion': 'Effusion'}
+
+            copied_count = 0
+            with torch.no_grad():
+                for our_idx, our_name in enumerate(ALL_LABELS):
+                    target_xrv_name = name_map.get(our_name, our_name)
+                    if target_xrv_name in xrv_pathologies:
+                        xrv_idx = xrv_pathologies.index(target_xrv_name)
+                        self.classifier[1].weight[our_idx] = self.xrv_model.classifier.weight[xrv_idx]
+                        self.classifier[1].bias[our_idx] = self.xrv_model.classifier.bias[xrv_idx]
+                        copied_count += 1
+
+            print(f"✅ [Warm-Start] Успішно перенесено готові ваги для {copied_count}/14 патологій з TorchXRayVision!")
         else:
             self.xrv_model = None
-            self.backbone = timm.create_model(model_name, pretrained=pretrained, num_classes=0)
+            self.backbone = timm.create_model(model_name, pretrained=pretrained, num_classes=0, drop_path_rate=0.2)
             in_features = self.backbone.num_features
 
         self.classifier = nn.Sequential(

@@ -24,6 +24,37 @@ ALL_LABELS = [
     'Pleural Other', 'Pneumonia', 'Pneumothorax', 'Support Devices'
 ]
 
+class AsymmetricLossOptimized(nn.Module):
+    def __init__(self, gamma_neg=4, gamma_pos=0, clip=0.05, eps=1e-8):
+        super(AsymmetricLossOptimized, self).__init__()
+        self.gamma_neg = gamma_neg
+        self.gamma_pos = gamma_pos
+        self.clip = clip
+        self.eps = eps
+
+    def forward(self, x, y):
+        # x: logits, y: targets (0 or 1)
+        xs_pos = torch.sigmoid(x)
+        xs_neg = 1.0 - xs_pos
+
+        # Асиметричний margin (відсікає легкі нулі)
+        if self.clip is not None and self.clip > 0:
+            xs_neg = (xs_neg + self.clip).clamp(max=1)
+
+        los_pos = y * torch.log(xs_pos.clamp(min=self.eps))
+        los_neg = (1 - y) * torch.log(xs_neg.clamp(min=self.eps))
+
+        if self.gamma_neg > 0 or self.gamma_pos > 0:
+            pt0 = xs_pos * y
+            pt1 = xs_neg * (1 - y)
+            pt = pt0 + pt1
+            one_sided_gamma = self.gamma_pos * y + self.gamma_neg * (1 - y)
+            one_sided_w = torch.pow(1 - pt, one_sided_gamma)
+            loss = -one_sided_w * (los_pos + los_neg)
+        else:
+            loss = -(los_pos + los_neg)
+
+        return loss
 
 def train_asl(model_name='xrv_densenet121', num_epochs=15, batch_size=16, lr=5e-5,
               weight_decay=1e-4, dropout=0.2, seed=42, freeze_backbone_always=False):
@@ -59,8 +90,8 @@ def train_asl(model_name='xrv_densenet121', num_epochs=15, batch_size=16, lr=5e-
     # Рахуємо ваги класів, ігноруючи -1 (невизначеності)
     valid_positives = (train_df[ALL_LABELS] == 1.0).sum().values
     valid_negatives = (train_df[ALL_LABELS] == 0.0).sum().values
-    pos_weight = valid_negatives / (valid_positives + 1e-5)
-    pos_weight_tensor = torch.clamp(torch.tensor(pos_weight, dtype=torch.float32).to(device), max=3.5)
+    pos_weight = np.sqrt(valid_negatives / (valid_positives + 1e-5))
+    pos_weight_tensor = torch.clamp(torch.tensor(pos_weight, dtype=torch.float32).to(device), min=1.0, max=2.0)
 
     model = MIMICModel(model_name=model_name, num_classes=14, pretrained=True, dropout=dropout).to(device)
 
@@ -74,41 +105,48 @@ def train_asl(model_name='xrv_densenet121', num_epochs=15, batch_size=16, lr=5e-
     scheduler = None
     patience = 4
     epochs_without_improvement = 0
+    criterion = AsymmetricLossOptimized(gamma_neg=3, gamma_pos=0, clip=0.05)
 
     for epoch in range(num_epochs):
         if epoch == 2 and not unfrozen:
             print("\n🔥 Розморожуємо Backbone для Fine-Tuning (дискримінативні LR)...")
             for param in model.parameters(): param.requires_grad = True
+            bb_lr_mult = 0.15 if 'convnext' in model_name else 0.35
+            bb_wd = weight_decay * 10 if 'convnext' in model_name else weight_decay
+
             optimizer = optim.AdamW([
-                {'params': model.backbone.parameters(), 'lr': lr * 0.1, 'weight_decay': weight_decay * 3},
+                {'params': model.backbone.parameters(), 'lr': lr * bb_lr_mult, 'weight_decay': bb_wd},
                 {'params': model.classifier.parameters(), 'lr': lr, 'weight_decay': weight_decay},
             ])
-            scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=(num_epochs - 2), eta_min=1e-6)
+            scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=(num_epochs - 2), eta_min=1e-5)
             unfrozen = True
 
         model.train()
         train_loss = 0.0
         loop = tqdm(train_loader, leave=False, desc=f"Ep {epoch + 1}/{num_epochs}")
 
-        for images, labels in loop:
+        accum_steps = 4
+        optimizer.zero_grad()
+
+        for batch_idx, (images, labels) in enumerate(loop):
             images, labels = images.to(device), labels.to(device)
 
-            # ❗ ФІКС: MASKABLE BCE (Ігноруємо мітки -1)
             mask = (labels != -1).float()
-            # Тимчасово замінюємо -1 на 0 для розрахунку (все одно вони замаскуються)
             clean_labels = torch.where(labels == -1, torch.zeros_like(labels), labels)
 
-            optimizer.zero_grad()
             outputs = model(images)
 
-            loss = F.binary_cross_entropy_with_logits(outputs, clean_labels, pos_weight=pos_weight_tensor,
-                                                      reduction='none')
-            # Застосовуємо маску (штрафуємо тільки за впевнені 1 та 0)
+            loss = criterion(outputs, clean_labels)
             loss = (loss * mask).sum() / mask.sum().clamp(min=1)
 
+            loss = loss / accum_steps
             loss.backward()
-            optimizer.step()
-            train_loss += loss.item()
+
+            if (batch_idx + 1) % accum_steps == 0 or (batch_idx + 1) == len(train_loader):
+                optimizer.step()
+                optimizer.zero_grad()
+
+            train_loss += loss.item() * accum_steps
 
         avg_train_loss = train_loss / len(train_loader)
 
@@ -124,8 +162,7 @@ def train_asl(model_name='xrv_densenet121', num_epochs=15, batch_size=16, lr=5e-
                 clean_labels = torch.where(labels == -1, torch.zeros_like(labels), labels)
 
                 outputs = model(images)
-                loss = F.binary_cross_entropy_with_logits(outputs, clean_labels, pos_weight=pos_weight_tensor,
-                                                          reduction='none')
+                loss = criterion(outputs, clean_labels)
                 val_loss += ((loss * mask).sum() / mask.sum().clamp(min=1)).item()
 
                 # Зберігаємо для AUROC тільки впевнені мітки (відкидаємо -1)

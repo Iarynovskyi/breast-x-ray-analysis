@@ -87,8 +87,8 @@ def download_and_resize_dataset(metadata_csv):
     paths = df['jpg_path'].tolist()
     print(f"\n📋 Завантажено метаданих: {len(paths)} файлів")
 
-    user = input("PhysioNet username: ").strip()
-    password = getpass.getpass("PhysioNet password: ")
+    user = os.environ.get('PHYSIONET_USER') or input("PhysioNet username: ").strip()
+    password = os.environ.get('PHYSIONET_PASS') or getpass.getpass("PhysioNet password: ")
     
     session = create_physionet_session(user, password)
 
