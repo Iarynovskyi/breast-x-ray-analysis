@@ -67,7 +67,7 @@ def load_systems():
         "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
 
     # 💡 1. Фіксуємо нашого НАЙКРАЩОГО ЧЕМПІОНА: xrv_densenet121
-    model_name = "xrv_densenet121"
+    model_name = "convnext_tiny"
     weights_filename = "strict_curriculum_weights.pth"
     print(f"🧠 API завантажує чемпіона: {model_name} з вагами {weights_filename}")
 
@@ -98,7 +98,7 @@ def prepare_image(image_bytes):
     image_rgb = cv2.cvtColor(image_cv, cv2.COLOR_BGR2RGB)
 
     # 💡 2. Вмикаємо рідний режим без CLAHE у розмірі 224x224:
-    transform = get_transforms(is_train=False, is_xrv=True)
+    transform = get_transforms(is_train=False, is_xrv=False)
     return transform(image=image_rgb)['image'].unsqueeze(0).to(device)
 
 
@@ -147,20 +147,44 @@ async def analyze_xray(file: UploadFile = File(...)):
             outputs = cv_model(image_tensor)
             probs = torch.sigmoid(outputs)[0].cpu().numpy()
 
+        # 1. Знаходимо ймовірність статусу "Без патологій"
+        no_finding_idx = ALL_LABELS.index('No Finding')
+        no_finding_prob = float(probs[no_finding_idx])
+        no_finding_thresh = float(thresholds.get('No Finding', 0.50))
+
+        # 2. Шукаємо, чи є хоч якась суттєва підозра на патологію (> 45%)
+        has_significant_pathology = any(
+            float(probs[i]) >= float(thresholds.get(disease, 0.50))
+            for i, disease in enumerate(ALL_LABELS)
+            if disease != 'No Finding'
+        )
+
+        # "Здоровий" активується ТІЛЬКИ якщо No Finding вище порогу
+        # І при цьому немає ЖОДНОЇ підтвердженої патології!
+        is_healthy_detected = (no_finding_prob >= no_finding_thresh) and (not has_significant_pathology)
+
         results = []
         for i, disease in enumerate(ALL_LABELS):
             prob = float(probs[i])
-            thresh = float(thresholds.get(disease, 0.5))
+            thresh = float(thresholds.get(disease, 0.50))
+
+            if disease == 'No Finding':
+                is_detected = is_healthy_detected
+            else:
+                # Патологія активується суворо за своїм порогом
+                is_detected = (prob >= thresh)
+
             results.append(DiseaseResultDTO(
                 id=i,
                 name_en=disease,
                 name_uk=UKR_LABELS.get(disease, disease),
                 probability=prob,
                 threshold=thresh,
-                is_detected=(prob >= thresh and disease != 'No Finding')
+                is_detected=is_detected
             ))
 
-        results.sort(key=lambda x: x.probability, reverse=True)
+        # Сортуємо: активні діагнози зверху, далі за спаданням ймовірності
+        results.sort(key=lambda x: (x.is_detected, x.probability), reverse=True)
 
         report_text = generate_text_report(image_tensor)
 
@@ -180,7 +204,7 @@ async def generate_heatmap(file: UploadFile = File(...), disease_id: int = Form(
         image_bytes = await file.read()
         image_tensor = prepare_image(image_bytes)
 
-        target_layers = [cv_model.model.features[-1]]
+        target_layers = [cv_model.backbone.stages[-1]]
         cam = GradCAM(model=cv_model, target_layers=target_layers)
         targets = [ClassifierOutputTarget(disease_id)]
 

@@ -45,7 +45,8 @@ class MIMICModel(nn.Module):
             print(f"✅ [Warm-Start] Успішно перенесено готові ваги для {copied_count}/14 патологій з TorchXRayVision!")
         else:
             self.xrv_model = None
-            self.backbone = timm.create_model(model_name, pretrained=pretrained, num_classes=0, drop_path_rate=0.2)
+            kwargs = {'drop_path_rate': 0.25} if 'convnext' in model_name else {}
+            self.backbone = timm.create_model(model_name, pretrained=pretrained, num_classes=0, **kwargs)
             in_features = self.backbone.num_features
 
         self.classifier = nn.Sequential(

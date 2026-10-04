@@ -65,33 +65,28 @@ class CustomMedicalCaptioner(nn.Module):
         self.encoder.load_state_dict(torch.load(encoder_weights_path, map_location='cpu', weights_only=True),
                                      strict=False)
 
-        # 💡 ЗАМІСТЬ РЯДКА 59: Чіткі розмірності без небезпечних dummy прогонів!
+        # 💡 Чіткі розмірності ознак:
         FEATURE_DIMS = {
             'densenet121': 1024,
             'xrv_densenet121': 1024,
             'resnet50': 2048,
-            'efficientnet_b0': 1280
+            'efficientnet_b0': 1280,
+            'convnext_tiny': 768
         }
-        encoder_out_features = FEATURE_DIMS.get(model_name, 1024)
+        if hasattr(self.encoder, 'backbone') and hasattr(self.encoder.backbone, 'num_features'):
+            encoder_out_features = self.encoder.backbone.num_features
+        else:
+            encoder_out_features = FEATURE_DIMS.get(model_name, 768 if 'convnext' in model_name else 1024)
 
         print(f"🤖 NLP модуль успішно адаптувався під {model_name}: вихідний розмір = {encoder_out_features}")
 
-        # 2. Проекція та декодер
+        # 2. Проекція (768 + 14 = 782) та декодер
         self.feature_projection = nn.Linear(encoder_out_features + 14, embed_size)
         self.decoder = RNNDecoder(embed_size, hidden_size, vocab_size)
 
     def extract_visual_features(self, images):
-        """ Безпечне витягнення ознак (1 канал для XRV, 3 канали для інших) """
-        if self.model_name == 'xrv_densenet121':
-            x_gray = images[:, 0:1, :, :]
-            x_xrv = x_gray * 2048.0 - 1024.0
-            feat = self.encoder.backbone(x_xrv)
-        else:
-            feat = self.encoder.backbone(images)
-
-        if len(feat.shape) > 2:
-            feat = torch.nn.functional.adaptive_avg_pool2d(feat, (1, 1)).flatten(1)
-        return feat
+        """ Використовуємо універсальний метод із cv_model.py """
+        return self.encoder.get_pooled_features(images)
 
     def forward(self, images, captions):
         cv_logits = self.encoder(images)

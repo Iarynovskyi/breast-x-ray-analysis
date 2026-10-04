@@ -83,7 +83,7 @@ def get_experiment_dir(model_name):
 def main():
     parser = argparse.ArgumentParser(description="MediScan AI Master Pipeline")
     parser.add_argument('--model', type=str, default='densenet121',
-                        choices=['densenet121', 'resnet50', 'efficientnet_b0', 'xrv_densenet121', 'convnext_tiny'], help="Model architecture")
+                        choices=['densenet121', 'resnet50', 'efficientnet_b0', 'xrv_densenet121', 'convnext_tiny', 'convnextv2_tiny'], help="Model architecture")
     parser.add_argument('--epochs', type=int, default=12, help="Number of epochs for CV")
     parser.add_argument('--batch-size', type=int, default=16, help="Batch size")
     parser.add_argument('--lr', type=float, default=1e-4, help="Learning Rate")

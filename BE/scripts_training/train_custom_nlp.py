@@ -131,4 +131,11 @@ def train_nlp(num_epochs=10, model_name='densenet121'):
 
 
 if __name__ == "__main__":
-    train_nlp()
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--model', type=str, default='convnext_tiny', help="Model architecture")
+    parser.add_argument('--epochs', type=int, default=10, help="Number of epochs for NLP")
+    args = parser.parse_args()
+
+    train_nlp(num_epochs=args.epochs, model_name=args.model)
