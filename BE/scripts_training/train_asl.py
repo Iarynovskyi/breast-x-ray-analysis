@@ -80,10 +80,10 @@ def train_asl(model_name='xrv_densenet121', num_epochs=15, batch_size=16, lr=5e-
     val_dataset = MIMICDataset(val_df, image_dir=project_root, transform=get_transforms(is_train=False, is_xrv=is_xrv))
 
     # ❗ ПРИСКОРЕННЯ: Вмикаємо багатопотоковість для Mac
-    num_workers = min(6, os.cpu_count() or 0)
+    num_workers = 2 if sys.platform == 'win32' else min(6, os.cpu_count() or 0)
     train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True, num_workers=num_workers,
-                              pin_memory=True, persistent_workers=(num_workers > 0),
-                              prefetch_factor=4 if num_workers > 0 else None)
+                              pin_memory=True,  persistent_workers=(num_workers > 0),
+                              prefetch_factor=2)
     val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False, num_workers=num_workers,
                             pin_memory=True, persistent_workers=(num_workers > 0),
                             prefetch_factor=4 if num_workers > 0 else None)

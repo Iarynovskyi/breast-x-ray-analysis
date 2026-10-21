@@ -141,4 +141,4 @@ def evaluate_detailed(model_name='densenet121', weights_file='strict_curriculum_
 
 if __name__ == "__main__":
     # За замовчуванням тестуємо нашу найкращу модель run_006
-    evaluate_detailed(model_name='convnext_tiny', weights_file='strict_curriculum_weights.pth')
+    evaluate_detailed(model_name='convnextv2_tiny', weights_file='strict_curriculum_weights.pth')

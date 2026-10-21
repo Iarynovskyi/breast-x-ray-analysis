@@ -1,6 +1,5 @@
 import os
 import sys
-import json
 import torch
 import numpy as np
 import pandas as pd
@@ -21,108 +20,140 @@ ALL_LABELS = [
     'Pleural Other', 'Pneumonia', 'Pneumothorax', 'Support Devices'
 ]
 
-UKR_LABELS = [
-    'Ателектаз', 'Кардіомегалія', 'Консолідація', 'Набряк',
-    'Середостіння', 'Перелом', 'Ураження', 'Затемнення',
-    'Здоровий', 'Випіт', 'Інші плевр.', 'Пневмонія',
-    'Пневмоторакс', 'Пристрої'
-]
+
+def apply_clinical_hierarchy(probs: np.ndarray) -> np.ndarray:
+    """
+    Радіологічна ієрархія CheXpert:
+    1) Lung Opacity є батьківським надкласом для паренхіматозних затемнень.
+    2) Enlarged Cardiomediastinum анатомічно пов'язаний із Cardiomegaly.
+    """
+    p = probs.copy()
+    idx = {name: i for i, name in enumerate(ALL_LABELS)}
+
+    # Дочірні класи для Lung Opacity
+    children_idx = [
+        idx['Edema'], idx['Consolidation'], idx['Pneumonia'],
+        idx['Atelectasis'], idx['Lung Lesion']
+    ]
+    max_child = np.max(p[:, children_idx], axis=1)
+    p[:, idx['Lung Opacity']] = 0.70 * p[:, idx['Lung Opacity']] + 0.30 * max_child
+
+    # Анатомічний зв'язок середостіння та серця
+    p[:, idx['Enlarged Cardiomediastinum']] = (
+        0.78 * p[:, idx['Enlarged Cardiomediastinum']] +
+        0.22 * p[:, idx['Cardiomegaly']]
+    )
+    return p
 
 
-def evaluate_ensemble():
-    device = torch.device("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
-    print("=" * 80)
-    print("🤝 АНСАМБЛЬНЕ ТЕСТУВАННЯ: CONVNEXT_TINY (65%) + DENSENET121 (35%)")
-    print(f"Пристрій: {device}")
-    print("=" * 80)
-
-    # 1. Завантажуємо Модель 1 (ConvNeXt-Tiny)
-    print("\n1️⃣ Завантаження ConvNeXt-Tiny (106 MB)...")
-    model_conv = MIMICModel(model_name='convnext_tiny', num_classes=14, pretrained=False)
-    weights_conv = os.path.join(project_root, 'weights', 'strict_curriculum_weights.pth')
-    model_conv.load_state_dict(torch.load(weights_conv, map_location=device, weights_only=True))
-    model_conv.to(device).eval()
-
-    # 2. Завантажуємо Модель 2 (XRV DenseNet-121)
-    print("2️⃣ Завантаження XRV DenseNet-121 (27 MB)...")
-    model_dense = MIMICModel(model_name='xrv_densenet121', num_classes=14, pretrained=False)
-    weights_dense = os.path.join(project_root, 'weights', 'best_xrv_densenet121.pth')
-    model_dense.load_state_dict(torch.load(weights_dense, map_location=device, weights_only=True), strict=False)
-    model_dense.to(device).eval()
-
-    # 3. Датасет для ConvNeXt (RGB + CLAHE)
-    test_csv = os.path.join(project_root, 'data', 'strict_test.csv')
-    test_df = load_and_clean_labels(pd.read_csv(test_csv))
-
-    ds_conv = MIMICDataset(test_df, image_dir=project_root, transform=get_transforms(is_train=False, is_xrv=False))
-    ds_dense = MIMICDataset(test_df, image_dir=project_root, transform=get_transforms(is_train=False, is_xrv=True))
-
-    loader_conv = DataLoader(ds_conv, batch_size=32, shuffle=False)
-    loader_dense = DataLoader(ds_dense, batch_size=32, shuffle=False)
-
-    print(f"\nТестування консиліуму на {len(test_df)} незнайомих пацієнтах...")
-
-    preds_conv, preds_dense, labels_all = [], [], []
-
-    # Отримуємо передбачення ConvNeXt
-    print("• Обробка через ConvNeXt-Tiny...")
+def predict_with_tta(model, loader, device):
+    """Інференс із Test-Time Augmentation (Оригінал + Горизонтальне віддзеркалення)"""
+    preds_all, labels_all = [], []
     with torch.no_grad():
-        for images, labels in loader_conv:
-            outputs = model_conv(images.to(device))
-            preds_conv.append(torch.sigmoid(outputs).cpu().numpy())
+        for images, labels in loader:
+            images = images.to(device)
+            logits_orig = model(images)
+            logits_flip = model(torch.flip(images, dims=[3]))
+            probs = 0.5 * torch.sigmoid(logits_orig) + 0.5 * torch.sigmoid(logits_flip)
+            preds_all.append(probs.cpu().numpy())
             labels_all.append(labels.numpy())
+    return np.vstack(preds_all), np.vstack(labels_all)
 
-    # Отримуємо передбачення DenseNet
-    print("• Обробка через DenseNet-121...")
-    with torch.no_grad():
-        for images, _ in loader_dense:
-            outputs = model_dense(images.to(device))
-            preds_dense.append(torch.sigmoid(outputs).cpu().numpy())
 
-    y_conv = np.vstack(preds_conv)
-    y_dense = np.vstack(preds_dense)
-    y_true = np.vstack(labels_all)
+def evaluate_super_ensemble():
+    device = torch.device("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
+    print("=" * 95)
+    print("🏆 СУПЕР-АНСАМБЛЬ З ПО-КЛАСОВОЮ ОПТИМІЗАЦІЄЮ ВАГ, TTA ТА КЛІНІЧНОЮ ІЄРАРХІЄЮ")
+    print("=" * 95)
 
-    # 4. ОБ'ЄДНАННЯ (АНСАМБЛЬ)
-    w_conv = 0.65
-    w_dense = 0.35
-    y_ensemble = (w_conv * y_conv) + (w_dense * y_dense)
+    # Вкажи тут свої наявні моделі та файли ваг у папці weights/
+    model_configs = [
+        ('convnextv2_tiny', 'strict_curriculum_weights.pth', False),
+        ('xrv_densenet121', 'best_xrv_densenet121.pth', True),
+        # Якщо збережеш convnext_small окремо, просто розкоментуй рядок нижче:
+        # ('convnext_small', 'best_convnext_small.pth', False),
+    ]
 
-    # Розрахунок метрик
-    auroc_conv = masked_auroc_per_class(y_true, y_conv, ALL_LABELS)
-    auroc_dense = masked_auroc_per_class(y_true, y_dense, ALL_LABELS)
-    auroc_ens = masked_auroc_per_class(y_true, y_ensemble, ALL_LABELS)
+    val_df = load_and_clean_labels(os.path.join(project_root, 'data', 'strict_val.csv'))
+    test_df = load_and_clean_labels(os.path.join(project_root, 'data', 'strict_test.csv'))
 
-    # 5. Вивід порівняльної таблиці
+    val_preds_list, test_preds_list = [], []
+    y_val_true, y_test_true = None, None
+
+    for model_name, weight_file, is_xrv in model_configs:
+        w_path = os.path.join(project_root, 'weights', weight_file)
+        if not os.path.exists(w_path):
+            print(f"⚠️ Пропускаємо {model_name}: файл {w_path} не знайдено")
+            continue
+
+        print(f"\n🔄 Завантаження {model_name} ({weight_file}) + TTA інференс...")
+        model = MIMICModel(model_name=model_name, num_classes=14, pretrained=False)
+        model.load_state_dict(torch.load(w_path, map_location=device, weights_only=True), strict=False)
+        model.to(device).eval()
+
+        ds_val = MIMICDataset(val_df, image_dir=project_root, transform=get_transforms(is_train=False, is_xrv=is_xrv))
+        ds_test = MIMICDataset(test_df, image_dir=project_root, transform=get_transforms(is_train=False, is_xrv=is_xrv))
+
+        loader_val = DataLoader(ds_val, batch_size=32, shuffle=False, num_workers=2)
+        loader_test = DataLoader(ds_test, batch_size=32, shuffle=False, num_workers=2)
+
+        vp, y_val_true = predict_with_tta(model, loader_val, device)
+        tp, y_test_true = predict_with_tta(model, loader_test, device)
+
+        val_preds_list.append(vp)
+        test_preds_list.append(tp)
+
+    # 1. Підбір оптимальної ваги альфа для КОЖНОГО класу окремо на Val-сеті
+    n_models = len(val_preds_list)
+    optimal_weights = np.zeros((14, n_models))
+
+    for c_idx, disease in enumerate(ALL_LABELS):
+        mask = (y_val_true[:, c_idx] != -1)
+        yt = y_val_true[mask, c_idx]
+
+        best_auc = -1.0
+        best_w = None
+        # Сітка ваг з кроком 0.05
+        for w0 in np.linspace(0, 1, 21):
+            w = [w0, 1.0 - w0] if n_models == 2 else [1.0]
+            blend_val = sum(w[m] * val_preds_list[m][mask, c_idx] for m in range(n_models))
+            auc = roc_auc_score(yt, blend_val)
+            if auc > best_auc:
+                best_auc = auc
+                best_w = w
+        optimal_weights[c_idx] = best_w
+
+    # 2. Формуємо фінальний прогноз на Test-сеті
+    y_ens_test = np.zeros_like(test_preds_list[0])
+    for c_idx in range(14):
+        y_ens_test[:, c_idx] = sum(
+            optimal_weights[c_idx, m] * test_preds_list[m][:, c_idx] for m in range(n_models)
+        )
+
+    # 3. Застосовуємо клінічну ієрархію CheXpert
+    y_ens_hierarchical = apply_clinical_hierarchy(y_ens_test)
+
+    auroc_m1 = masked_auroc_per_class(y_test_true, test_preds_list[0], ALL_LABELS)
+    auroc_ens = masked_auroc_per_class(y_test_true, y_ens_hierarchical, ALL_LABELS)
+
     print("\n" + "=" * 95)
-    print(f"{'Патологія':<26} | {'ConvNeXt-Tiny':<15} | {'DenseNet-121':<15} | {'АНСАМБЛЬ (Консиліум)':<22}")
+    print(f"{'Патологія':<26} | {'Базова модель (TTA)':<20} | {'Оптим. ваги':<14} | {'СУПЕР-АНСАМБЛЬ':<20}")
     print("-" * 95)
 
-    scores_conv, scores_dense, scores_ens = [], [], []
+    for c_idx, disease in enumerate(ALL_LABELS):
+        s1 = auroc_m1[disease]
+        se = auroc_ens[disease]
+        w_str = "/".join([f"{w:.2f}" for w in optimal_weights[c_idx]])
+        diff = se - s1
+        tag = f" (🟢 +{diff*100:.2f}%)" if diff > 0 else ""
+        print(f"{disease:<26} | {s1:>14.4f}       | {w_str:<14} | {se:>10.4f}{tag}")
 
-    for disease in ALL_LABELS:
-        sc_c = auroc_conv.get(disease, 0.0)
-        sc_d = auroc_dense.get(disease, 0.0)
-        sc_e = auroc_ens.get(disease, 0.0)
-
-        scores_conv.append(sc_c)
-        scores_dense.append(sc_d)
-        scores_ens.append(sc_e)
-
-        diff = sc_e - max(sc_c, sc_d)
-        boost = f" (🟢 +{diff * 100:.1f}%)" if diff > 0.001 else ""
-
-        print(f"{disease:<26} | {sc_c:>10.4f}      | {sc_d:>10.4f}      | {sc_e:>12.4f}{boost}")
-
-    mean_c = np.mean(scores_conv)
-    mean_d = np.mean(scores_dense)
-    mean_e = np.mean(scores_ens)
-
+    mean_1 = np.mean(list(auroc_m1.values()))
+    mean_e = np.mean(list(auroc_ens.values()))
     print("=" * 95)
-    print(f"{'СЕРЕДНІЙ БАЛ (MACRO AUROC)':<26} | {mean_c:>10.4f}      | {mean_d:>10.4f}      | {mean_e:>12.4f} 🏆")
-    print(f"{'ЗВАЖЕНИЙ БАЛ (WEIGHTED)':<26} | {roc_auc_score(y_true, y_conv, average='weighted'):>10.4f}      | {roc_auc_score(y_true, y_dense, average='weighted'):>10.4f}      | {roc_auc_score(y_true, y_ensemble, average='weighted'):>12.4f} 🌟")
+    print(f"{'MACRO AUROC (СЕРЕДНІЙ)':<26} | {mean_1:>14.4f}       | {'':<14} | {mean_e:>10.4f} 🏆")
     print("=" * 95)
 
 
 if __name__ == "__main__":
-    evaluate_ensemble()
+    evaluate_super_ensemble()

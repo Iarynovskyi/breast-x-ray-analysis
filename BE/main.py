@@ -135,7 +135,8 @@ def get_transforms(is_train=True, is_xrv=False):
         # Для сучасних ImageNet-моделей (ConvNeXt-Tiny з CLAHE)
         if is_train:
             return A.Compose([
-                A.Resize(256, 256),
+                A.LongestMaxSize(max_size=256),
+                A.PadIfNeeded(min_height=256, min_width=256, border_mode=cv2.BORDER_CONSTANT, fill=0),
                 A.CLAHE(clip_limit=2.5, tile_grid_size=(8, 8), p=1.0),
                 A.Affine(scale=(0.95, 1.05), translate_percent=(-0.04, 0.04), rotate=(-10, 10), p=0.6),
                 A.RandomBrightnessContrast(brightness_limit=0.1, contrast_limit=0.1, p=0.5),
@@ -144,7 +145,8 @@ def get_transforms(is_train=True, is_xrv=False):
             ])
         else:
             return A.Compose([
-                A.Resize(256, 256),
+                A.LongestMaxSize(max_size=256),
+                A.PadIfNeeded(min_height=256, min_width=256, border_mode=cv2.BORDER_CONSTANT, fill=0),
                 A.CLAHE(clip_limit=2.0, tile_grid_size=(8, 8), p=1.0),
                 A.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225)),
                 ToTensorV2()
