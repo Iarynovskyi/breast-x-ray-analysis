@@ -203,6 +203,72 @@ def masked_auroc_per_class(all_labels, all_preds, label_names):
             results[name] = float(roc_auc_score(yt, yp))
     return results
 
+
+def masked_macro_weighted_auroc(all_labels, all_preds, label_names, exclude=()):
+    """
+    Macro = просте середнє masked per-class AUROC; weighted = зважене кількістю позитивів (=1)
+    серед впевнених міток. -1 виключаються (sklearn average='macro' на них падає).
+    exclude: класи, які не враховуються (напр. ('No Finding', 'Support Devices')).
+    """
+    per_class = masked_auroc_per_class(all_labels, all_preds, label_names)
+    aucs, weights = [], []
+    for i, name in enumerate(label_names):
+        if name in exclude or per_class[name] is None:
+            continue
+        aucs.append(per_class[name])
+        weights.append(float((all_labels[:, i] == 1).sum()))
+    if not aucs:
+        return float('nan'), float('nan'), per_class
+    macro = float(np.mean(aucs))
+    weighted = float(np.average(aucs, weights=weights)) if sum(weights) > 0 else float('nan')
+    return macro, weighted, per_class
+
+
+def bootstrap_auroc_ci(all_labels, all_preds, label_names, groups, n_boot=1000, seed=42,
+                       alpha=0.05, exclude_sets=None):
+    """
+    95% bootstrap CI з ресемплінгом ПАЦІЄНТІВ (groups = subject_id), а не знімків:
+    знімки одного пацієнта корельовані.
+    Повертає {'per_class': {name: (lo, hi)}, 'macro': (lo, hi), 'weighted': (lo, hi),
+              'macro_<key>': (lo, hi) для кожного exclude_sets[key]}.
+    """
+    from sklearn.metrics import roc_auc_score
+    rng = np.random.default_rng(seed)
+    exclude_sets = exclude_sets or {}
+    uniq, inv = np.unique(np.asarray(groups), return_inverse=True)
+    order = np.argsort(inv, kind='stable')
+    counts = np.bincount(inv)
+    starts = np.concatenate([[0], np.cumsum(counts)[:-1]])
+    n_pat, n_cls = len(uniq), len(label_names)
+
+    per_class_samples = np.full((n_boot, n_cls), np.nan)
+    for b in range(n_boot):
+        pats = rng.integers(0, n_pat, n_pat)
+        idx = np.concatenate([order[starts[p]:starts[p] + counts[p]] for p in pats])
+        Y, P = all_labels[idx], all_preds[idx]
+        for c in range(n_cls):
+            m = Y[:, c] != -1
+            yt = Y[m, c]
+            if yt.size and 0 < yt.sum() < yt.size:
+                per_class_samples[b, c] = roc_auc_score(yt, P[m, c])
+
+    pos = np.array([float((all_labels[:, c] == 1).sum()) for c in range(n_cls)])
+    q = [100 * alpha / 2, 100 * (1 - alpha / 2)]
+
+    def ci(x):
+        x = x[~np.isnan(x)]
+        return (float(np.percentile(x, q[0])), float(np.percentile(x, q[1]))) if x.size else (None, None)
+
+    out = {'per_class': {name: ci(per_class_samples[:, c]) for c, name in enumerate(label_names)},
+           'n_boot': n_boot, 'n_patients': int(n_pat), 'alpha': alpha}
+    out['macro'] = ci(np.nanmean(per_class_samples, axis=1))
+    w = np.where(np.isnan(per_class_samples), 0.0, pos[None, :])
+    out['weighted'] = ci(np.nansum(per_class_samples * w, axis=1) / w.sum(axis=1))
+    for key, excl in exclude_sets.items():
+        keep = [c for c, n in enumerate(label_names) if n not in excl]
+        out[f'macro_{key}'] = ci(np.nanmean(per_class_samples[:, keep], axis=1))
+    return out
+
 if __name__ == "__main__":
     print("\n--- СИСТЕМА УПРАВЛІННЯ ДАТАСЕТОМ ---")
 
