@@ -10,6 +10,7 @@ from fastapi.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import List
+from contextlib import asynccontextmanager
 
 from pytorch_grad_cam import GradCAM
 from pytorch_grad_cam.utils.image import show_cam_on_image
@@ -18,9 +19,9 @@ from pytorch_grad_cam.utils.model_targets import ClassifierOutputTarget
 script_dir = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(script_dir)
 
-from cv_model import MIMICDenseNet, MIMICModel
 from nlp_model import CustomMedicalCaptioner, Vocabulary
 from main import get_transforms
+from model_registry import get_device, load_champion_model, champion_thresholds
 
 ALL_LABELS = [
     'Atelectasis', 'Cardiomegaly', 'Consolidation', 'Edema',
@@ -38,9 +39,24 @@ UKR_LABELS = {
     'Pneumothorax': 'Пневмоторакс', 'Support Devices': 'Медичні пристрої'
 }
 
-cv_model, nlp_model, vocab, thresholds, device = None, None, None, None, None
+cv_model, nlp_model, vocab, thresholds, device, champion = None, None, None, None, None, None
 
-app = FastAPI(title="MediScan AI API")
+# NLP-модель має власний енкодер (convnext_tiny з run_034), не обов'язково = CV-чемпіон.
+NLP_CONFIG_PATH = os.path.join(script_dir, 'weights', 'custom_nlp_config.json')
+NLP_DEFAULT_CONFIG = {
+    'weights': 'weights/custom_nlp_weights.pth', 'encoder_arch': 'convnext_tiny', 'encoder_run': 'run_034',
+    'embed_size': 256, 'hidden_size': 512, 'vocab_size': 1876,
+    'vocab_source': 'data/multimodal_dataset.csv', 'vocab_freq_threshold': 3,
+}
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    load_systems()
+    yield
+
+
+app = FastAPI(title="MediScan AI API", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"],
                    allow_headers=["*"])
 
@@ -60,35 +76,46 @@ class AnalysisResponseDTO(BaseModel):
     predictions: List[DiseaseResultDTO]
 
 
-@app.on_event("startup")
+def _p(rel):
+    return rel if os.path.isabs(rel) else os.path.join(script_dir, rel)
+
+
 def load_systems():
-    global cv_model, nlp_model, vocab, thresholds, device
-    device = torch.device(
-        "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
+    global cv_model, nlp_model, vocab, thresholds, device, champion
+    device = get_device()
 
-    # 💡 1. Фіксуємо нашого НАЙКРАЩОГО ЧЕМПІОНА: xrv_densenet121
-    model_name = "convnext_tiny"
-    weights_filename = "strict_curriculum_weights.pth"
-    print(f"🧠 API завантажує чемпіона: {model_name} з вагами {weights_filename}")
+    # 1. CV-чемпіон: архітектура, ваги й пороги — з weights/champion.json
+    cv_model, champion = load_champion_model(device)
+    print(f"🧠 API: чемпіон {champion['arch']} ({champion['run']}) <- {champion['weights']}")
 
-    cv_model = MIMICModel(model_name=model_name, num_classes=14, pretrained=False)
-    cv_model.load_state_dict(torch.load(f'weights/{weights_filename}', map_location=device, weights_only=True))
-    cv_model.to(device).eval()
+    thresholds = champion_thresholds(champion)
+    if not thresholds:
+        legacy = _p('data/optimal_thresholds.json')
+        print(f"⚠️ У champion.json немає порогів — тимчасово беру {legacy}")
+        with open(legacy, 'r') as f:
+            thresholds = json.load(f)
 
-    df = pd.read_csv('data/multimodal_dataset.csv')
-    existing_files = df['jpg_path'].apply(lambda x: os.path.exists(os.path.join(".", x)))
+    # 2. NLP: власний енкодер і словник
+    nlp_cfg = dict(NLP_DEFAULT_CONFIG)
+    if os.path.exists(NLP_CONFIG_PATH):
+        with open(NLP_CONFIG_PATH, 'r', encoding='utf-8') as f:
+            nlp_cfg.update(json.load(f))
+
+    df = pd.read_csv(_p(nlp_cfg['vocab_source']))
+    existing_files = df['jpg_path'].apply(lambda x: os.path.exists(_p(x)))
     df = df[existing_files].copy()
-    vocab = Vocabulary(freq_threshold=3)
+    vocab = Vocabulary(freq_threshold=nlp_cfg['vocab_freq_threshold'])
     vocab.build_vocabulary(df['full_report'].tolist())
+    if len(vocab) != nlp_cfg['vocab_size']:
+        raise RuntimeError(f"Словник має {len(vocab)} слів, а NLP-ваги — {nlp_cfg['vocab_size']}. "
+                           f"Змінився {nlp_cfg['vocab_source']} або набір файлів на диску.")
 
-    nlp_model = CustomMedicalCaptioner(embed_size=256, hidden_size=512, vocab_size=len(vocab),
-                                       encoder_weights_path=f'weights/{weights_filename}', model_name=model_name)
-    nlp_model.load_state_dict(torch.load('weights/custom_nlp_weights.pth', map_location='cpu', weights_only=True),
-                              strict=False)
+    nlp_model = CustomMedicalCaptioner(embed_size=nlp_cfg['embed_size'], hidden_size=nlp_cfg['hidden_size'],
+                                       vocab_size=len(vocab), encoder_weights_path=None,
+                                       model_name=nlp_cfg['encoder_arch'])
+    nlp_model.load_state_dict(torch.load(_p(nlp_cfg['weights']), map_location='cpu', weights_only=True),
+                              strict=True)
     nlp_model.to(device).eval()
-
-    with open('data/optimal_thresholds.json', 'r') as f:
-        thresholds = json.load(f)
 
 
 def prepare_image(image_bytes):
@@ -97,8 +124,8 @@ def prepare_image(image_bytes):
     if image_cv is None: raise ValueError("Invalid image")
     image_rgb = cv2.cvtColor(image_cv, cv2.COLOR_BGR2RGB)
 
-    # 💡 2. Вмикаємо рідний режим без CLAHE у розмірі 224x224:
-    transform = get_transforms(is_train=False, is_xrv=False)
+    # Ті самі val-трансформи, що й при тренуванні: LongestMaxSize 256 + Pad, CLAHE, ImageNet Normalize
+    transform = get_transforms(is_train=False, is_xrv=(champion['arch'] == 'xrv_densenet121'))
     return transform(image=image_rgb)['image'].unsqueeze(0).to(device)
 
 

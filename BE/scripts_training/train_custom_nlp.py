@@ -146,6 +146,13 @@ def train_nlp(num_epochs=10, model_name='densenet121', encoder_weights_path=None
     nlp_history['weights_path'] = save_path
     nlp_history['encoder_weights_path'] = encoder_weights_path
     nlp_history['vocab_size'] = len(vocab)
+    # Конфіг для API (формат як weights/custom_nlp_config.json)
+    import json
+    with open(os.path.join(run_dir, 'nlp_config.json'), 'w', encoding='utf-8') as f:
+        json.dump({'weights': os.path.relpath(save_path, project_root).replace('\\', '/'),
+                   'encoder_arch': model_name, 'encoder_weights': encoder_weights_path,
+                   'embed_size': 256, 'hidden_size': 512, 'vocab_size': len(vocab),
+                   'vocab_source': 'data/multimodal_dataset.csv', 'vocab_freq_threshold': 3}, f, indent=4)
     print(f"✅ Ваги мовної моделі збережено: {save_path}")
 
     return nlp_history

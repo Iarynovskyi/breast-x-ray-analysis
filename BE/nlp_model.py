@@ -56,14 +56,17 @@ class RNNDecoder(nn.Module):
 
 
 class CustomMedicalCaptioner(nn.Module):
-    def __init__(self, embed_size, hidden_size, vocab_size, encoder_weights_path, model_name='densenet121'):
+    def __init__(self, embed_size, hidden_size, vocab_size, encoder_weights_path=None, model_name='densenet121'):
         super(CustomMedicalCaptioner, self).__init__()
         self.model_name = model_name
 
-        # 1. Завантажуємо зоровий енкодер
+        # 1. Зоровий енкодер. encoder_weights_path=None -> ваги прийдуть разом з повним
+        #    state_dict NLP-моделі (інференс). strict=True: невідповідність архітектури має падати,
+        #    а не мовчки лишати енкодер випадковим.
         self.encoder = MIMICModel(model_name=model_name, num_classes=14, pretrained=False)
-        self.encoder.load_state_dict(torch.load(encoder_weights_path, map_location='cpu', weights_only=True),
-                                     strict=False)
+        if encoder_weights_path is not None:
+            self.encoder.load_state_dict(torch.load(encoder_weights_path, map_location='cpu', weights_only=True),
+                                         strict=True)
 
         # 💡 Чіткі розмірності ознак:
         FEATURE_DIMS = {
