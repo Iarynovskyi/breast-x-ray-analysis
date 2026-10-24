@@ -1,5 +1,6 @@
 import os
 import sys
+import json
 import torch
 import numpy as np
 import pandas as pd
@@ -60,19 +61,52 @@ def predict_with_tta(model, loader, device):
     return np.vstack(preds_all), np.vstack(labels_all)
 
 
-def evaluate_super_ensemble():
+def build_model_configs(extra_runs=()):
+    """
+    Моделі для ансамблю: чемпіон + рани з data/experiments/<run>/best.pth.
+    Беремо ЛИШЕ моделі, натреновані на поточному спліті (збіг md5 strict_*.csv),
+    інакше їхні train-пацієнти можуть бути в нашому test (витік, P0-6).
+    Тому старі weights/best_xrv_densenet121.pth (16.09, інший спліт) сюди не потрапляють.
+    """
+    from model_registry import load_champion, split_hashes, run_split_md5
+    current = split_hashes()
+    champ = load_champion()
+    configs = [(champ['arch'], os.path.join(project_root, champ['weights']), champ['arch'] == 'xrv_densenet121',
+                champ['run'])]
+    rejected = []
+    for run in extra_runs:
+        run_dir = os.path.join(project_root, 'data', 'experiments', run)
+        w_path = os.path.join(run_dir, 'best.pth')
+        mpath = os.path.join(run_dir, 'metrics.json')
+        if not os.path.exists(w_path) or not os.path.exists(mpath):
+            rejected.append((run, 'немає best.pth або metrics.json'))
+            continue
+        if run_split_md5(run_dir) != current:
+            rejected.append((run, 'інший спліт (md5 не збігається) — можливий витік test'))
+            continue
+        with open(mpath, 'r', encoding='utf-8') as f:
+            arch = json.load(f)['model_name']
+        if run == champ['run']:
+            continue
+        configs.append((arch, w_path, arch == 'xrv_densenet121', run))
+    for run, why in rejected:
+        print(f"⛔ {run} не береться в ансамбль: {why}")
+    return configs
+
+
+def evaluate_super_ensemble(extra_runs=()):
     device = torch.device("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
     print("=" * 95)
     print("🏆 СУПЕР-АНСАМБЛЬ З ПО-КЛАСОВОЮ ОПТИМІЗАЦІЄЮ ВАГ, TTA ТА КЛІНІЧНОЮ ІЄРАРХІЄЮ")
     print("=" * 95)
 
-    # Вкажи тут свої наявні моделі та файли ваг у папці weights/
-    model_configs = [
-        ('convnextv2_tiny', 'strict_curriculum_weights.pth', False),
-        ('xrv_densenet121', 'best_xrv_densenet121.pth', True),
-        # Якщо збережеш convnext_small окремо, просто розкоментуй рядок нижче:
-        # ('convnext_small', 'best_convnext_small.pth', False),
-    ]
+    model_configs = build_model_configs(extra_runs)
+    if len(model_configs) < 2:
+        print("ℹ️ Для ансамблю потрібні ≥2 моделі на поточному спліті. Зараз є лише чемпіон "
+              f"({model_configs[0][3]}). Додай рани: --runs run_0XX run_0YY")
+        return None
+    if len(model_configs) > 2:
+        raise NotImplementedError("Підбір ваг на val поки реалізовано лише для 2 моделей")
 
     val_df = load_and_clean_labels(os.path.join(project_root, 'data', 'strict_val.csv'))
     test_df = load_and_clean_labels(os.path.join(project_root, 'data', 'strict_test.csv'))
@@ -80,15 +114,10 @@ def evaluate_super_ensemble():
     val_preds_list, test_preds_list = [], []
     y_val_true, y_test_true = None, None
 
-    for model_name, weight_file, is_xrv in model_configs:
-        w_path = os.path.join(project_root, 'weights', weight_file)
-        if not os.path.exists(w_path):
-            print(f"⚠️ Пропускаємо {model_name}: файл {w_path} не знайдено")
-            continue
-
-        print(f"\n🔄 Завантаження {model_name} ({weight_file}) + TTA інференс...")
+    for model_name, w_path, is_xrv, run in model_configs:
+        print(f"\n🔄 Завантаження {model_name} ({run}) + TTA інференс...")
         model = MIMICModel(model_name=model_name, num_classes=14, pretrained=False)
-        model.load_state_dict(torch.load(w_path, map_location=device, weights_only=True), strict=False)
+        model.load_state_dict(torch.load(w_path, map_location=device, weights_only=True), strict=True)
         model.to(device).eval()
 
         ds_val = MIMICDataset(val_df, image_dir=project_root, transform=get_transforms(is_train=False, is_xrv=is_xrv))
@@ -156,4 +185,7 @@ def evaluate_super_ensemble():
 
 
 if __name__ == "__main__":
-    evaluate_super_ensemble()
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--runs', nargs='*', default=[], help='Додаткові рани (data/experiments/<run>/best.pth)')
+    evaluate_super_ensemble(ap.parse_args().runs)

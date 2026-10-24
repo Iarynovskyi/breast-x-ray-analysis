@@ -107,10 +107,27 @@ def find_optimal_thresholds(model_name, weights_path, out_path, limit=None):
 
 if __name__ == "__main__":
     import argparse
-    ap = argparse.ArgumentParser()
-    ap.add_argument('--model', required=True)
-    ap.add_argument('--weights', required=True)
-    ap.add_argument('--out', required=True)
+    ap = argparse.ArgumentParser(description="Пороги на val: або для чемпіона (--champion), або для довільних ваг")
+    ap.add_argument('--champion', action='store_true',
+                    help="Порахувати для чемпіона: пише <run_dir>/thresholds.json і оновлює weights/champion.json")
+    ap.add_argument('--model')
+    ap.add_argument('--weights')
+    ap.add_argument('--out')
     ap.add_argument('--limit', type=int, default=None)
     a = ap.parse_args()
-    find_optimal_thresholds(a.model, a.weights, a.out, limit=a.limit)
+    if a.champion:
+        from model_registry import load_champion, update_champion
+        champ = load_champion()
+        run_dir = os.path.join(project_root, champ['run_dir'])
+        out = os.path.join(run_dir, 'thresholds.json')
+        if a.limit:
+            ap.error("--limit з --champion не дозволено (пороги чемпіона рахуються на повному val)")
+        thr, val_auroc = find_optimal_thresholds(champ['arch'], os.path.join(project_root, champ['weights']), out)
+        update_champion(thresholds=thr, thresholds_file=os.path.relpath(out, project_root).replace('\\', '/'),
+                        thresholds_method="Youden J на strict_val (No Finding: F0.5, >=0.35), відновлені мітки",
+                        val_auroc_recomputed=round(val_auroc, 4))
+        print(f"🏆 champion.json оновлено порогами з {out}")
+    else:
+        if not (a.model and a.weights and a.out):
+            ap.error("потрібні --model, --weights і --out (або --champion)")
+        find_optimal_thresholds(a.model, a.weights, a.out, limit=a.limit)

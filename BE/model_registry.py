@@ -149,6 +149,33 @@ def promote_to_champion(run_dir, arch, val_auroc, test_auroc=None, img_size=DEFA
     return info
 
 
+def update_champion(**fields):
+    """Оновлює поля в champion.json (напр. перераховані пороги), не чіпаючи ваги."""
+    info = load_champion()
+    info.update(fields)
+    info['updated_at'] = datetime.now().isoformat(timespec='seconds')
+    with open(CHAMPION_JSON, 'w', encoding='utf-8') as f:
+        json.dump(info, f, ensure_ascii=False, indent=4)
+    return info
+
+
+def run_split_md5(run_dir):
+    """md5 сплітів, на яких тренувався ран: з metrics.json (нові рани) або з champion.json."""
+    mpath = os.path.join(_abs(run_dir), 'metrics.json')
+    if os.path.exists(mpath):
+        with open(mpath, 'r', encoding='utf-8') as f:
+            md5 = json.load(f).get('split_md5')
+        if md5:
+            return md5
+    try:
+        champ = load_champion()
+        if os.path.normpath(_abs(champ['run_dir'])) == os.path.normpath(_abs(run_dir)):
+            return champ.get('split_md5')
+    except FileNotFoundError:
+        pass
+    return None
+
+
 def maybe_promote(run_dir, arch, val_auroc, **kwargs):
     """Робить ран чемпіоном, лише якщо його val AUROC кращий (рішення тільки по val)."""
     try:
