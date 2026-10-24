@@ -10,7 +10,7 @@ from scripts_data_prep.build_curriculum_strict import build_strict_curriculum
 from scripts_training.train_asl import train_asl
 from scripts_evaluation.find_thresholds import find_optimal_thresholds
 from scripts_training.train_custom_nlp import train_nlp
-from model_registry import git_commit_hash, split_hashes, maybe_promote
+from model_registry import git_commit_hash, split_hashes, maybe_promote, SPLIT_CSVS
 
 plt.rcParams['font.family'] = 'DejaVu Sans'
 plt.rcParams['font.size'] = 10
@@ -69,6 +69,24 @@ def plot_experiment(cv_history, nlp_history, run_dir, model_name):
     return plot_path
 
 
+def backup_split_csvs():
+    """Бекап strict_*.csv перед перебудовою (правило 2 CLAUDE.md). Існуючий бекап не перезаписує."""
+    import shutil
+    data_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data')
+    stamp = datetime.now().strftime('%Y%m%d')
+    for name in SPLIT_CSVS:
+        src = os.path.join(data_dir, name)
+        if not os.path.exists(src):
+            continue
+        dst = f"{src}.bak_{stamp}"
+        i = 1
+        while os.path.exists(dst):
+            dst = f"{src}.bak_{stamp}_{i}"
+            i += 1
+        shutil.copy2(src, dst)
+        print(f"💾 Бекап {name} -> {os.path.basename(dst)}")
+
+
 def get_experiment_dir(model_name):
     base_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "experiments")
     os.makedirs(base_dir, exist_ok=True)
@@ -90,7 +108,11 @@ def main():
     parser.add_argument('--lr', type=float, default=1e-4, help="Learning Rate")
     parser.add_argument('--skip-nlp', action='store_true', help="Skip NLP training (only CV)")
     parser.add_argument('--seed', type=int, default=42, help="Random seed for reproducibility")
-    parser.add_argument('--skip-data-prep', action='store_true', help="Do not re-split the dataset")
+    parser.add_argument('--rebuild-split', action='store_true',
+                        help="ПЕРЕБУДУВАТИ strict_{train,val,test}.csv (робить бекап *.bak_YYYYMMDD). "
+                             "Без цього прапорця спліт не чіпається.")
+    parser.add_argument('--skip-data-prep', action='store_true',
+                        help="Застарілий: тепер це поведінка за замовчуванням (лишено для сумісності)")
     parser.add_argument('--limit', type=int, default=None, help="Smoke-test: лише перші N рядків кожного спліту")
     parser.add_argument('--no-promote', action='store_true', help="Не робити ран чемпіоном навіть при кращому val")
     args = parser.parse_args()
@@ -103,8 +125,16 @@ def main():
     print(f"📁 Run Name: {run_name} | Directory: {run_dir}")
     start_time = datetime.now()
 
-    if not args.skip_data_prep:
+    split_md5_before = split_hashes()
+    if args.rebuild_split:
+        if args.skip_data_prep:
+            parser.error("--rebuild-split і --skip-data-prep суперечать одне одному")
+        backup_split_csvs()
         build_strict_curriculum()
+        if split_hashes() != split_md5_before:
+            print("⚠️ Спліт ЗМІНИВСЯ: цей ран не можна порівнювати з попередніми напряму.")
+    else:
+        print(f"🔒 Спліт не чіпаємо (md5: {split_md5_before})")
 
     cv_history = train_asl(
         model_name=args.model,
@@ -138,6 +168,8 @@ def main():
         "config": cv_history.get('config'),
         "git_commit": git_commit_hash(),
         "split_md5": split_hashes(),
+        "split_md5_before_run": split_md5_before,
+        "split_rebuilt": bool(args.rebuild_split),
         "weights_path": best_weights,
         "duration": str(total_time),
         "cv_metrics": cv_history,
