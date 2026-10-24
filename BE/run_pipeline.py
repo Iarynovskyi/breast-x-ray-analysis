@@ -149,7 +149,7 @@ def main():
 
     # Пороги рахуються на val саме для ваг цього рану -> run_dir/thresholds.json
     thresholds, _ = find_optimal_thresholds(model_name=args.model, weights_path=best_weights,
-                                            out_path=os.path.join(run_dir, 'thresholds.json'))
+                                            out_path=os.path.join(run_dir, 'thresholds.json'), limit=args.limit)
 
     nlp_history = None
     if not args.skip_nlp:
