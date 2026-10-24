@@ -1,3 +1,28 @@
-.idea
-.env
+# ---- IDE / інструменти ----
+.idea/
 .aider*
+.claude/settings.local.json
+
+# ---- Python ----
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# ---- Секрети (облікові дані PhysioNet) — НІКОЛИ не комітити ----
+.env
+.env.*
+.netrc
+_netrc
+
+# ---- Ваги моделей ----
+*.pth
+*.pt
+*.ckpt
+
+# ---- Claude Code: локальні файли агента — не комітити ----
+CLAUDE.md
+CLAUDE.local.md
+.claude/
+claude-settings.template.json
+**/_audit/

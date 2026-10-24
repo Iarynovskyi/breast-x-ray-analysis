@@ -1,12 +1,34 @@
+# ---- IDE / інструменти ----
 .aider*
-*.jpg
-*.png
-*.txt
-.venv
 .idea
+.venv
+__pycache__/
+_audit/
+
+# ---- Секрети PhysioNet — НІКОЛИ не комітити ----
 .env
-__pycache__
-data
-runs
-weights
-archive_experiments
+.env.*
+.netrc
+_netrc
+
+# ---- Дані MIMIC-CXR (PhysioNet DUA забороняє публікацію) ----
+p1[0-9]/
+data/
+*.jpg
+*.jpeg
+*.dcm
+*.txt
+!requirements*.txt
+
+# ---- Артефакти тренування ----
+*.png
+runs/
+weights/
+*.pth
+*.pt
+archive_experiments/
+
+# ---- Логи завантажень ----
+logs/
+*.log
+wget-log*
