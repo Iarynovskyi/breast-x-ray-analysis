@@ -49,10 +49,12 @@ class MIMICModel(nn.Module):
             self.backbone = timm.create_model(model_name, pretrained=pretrained, num_classes=0, **kwargs)
             in_features = self.backbone.num_features
 
-        self.classifier = nn.Sequential(
-            nn.Dropout(p=dropout),
-            nn.Linear(in_features, num_classes)
-        )
+            # Для XRV класифікатор уже створено й ініціалізовано warm-start вагами вище.
+            # Раніше цей блок стояв поза else і затирав warm-start (P0-2).
+            self.classifier = nn.Sequential(
+                nn.Dropout(p=dropout),
+                nn.Linear(in_features, num_classes)
+            )
 
     def get_pooled_features(self, x):
         if self.model_name == 'xrv_densenet121':
