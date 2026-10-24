@@ -10,6 +10,7 @@ from scripts_data_prep.build_curriculum_strict import build_strict_curriculum
 from scripts_training.train_asl import train_asl
 from scripts_evaluation.find_thresholds import find_optimal_thresholds
 from scripts_training.train_custom_nlp import train_nlp
+from model_registry import git_commit_hash, split_hashes, maybe_promote
 
 plt.rcParams['font.family'] = 'DejaVu Sans'
 plt.rcParams['font.size'] = 10
@@ -69,7 +70,7 @@ def plot_experiment(cv_history, nlp_history, run_dir, model_name):
 
 
 def get_experiment_dir(model_name):
-    base_dir = "data/experiments"
+    base_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "experiments")
     os.makedirs(base_dir, exist_ok=True)
     existing_runs = [d for d in os.listdir(base_dir) if d.startswith("run_")]
     run_numbers = [int(d.split("_")[1]) for d in existing_runs if d.split("_")[1].isdigit()]
@@ -90,6 +91,8 @@ def main():
     parser.add_argument('--skip-nlp', action='store_true', help="Skip NLP training (only CV)")
     parser.add_argument('--seed', type=int, default=42, help="Random seed for reproducibility")
     parser.add_argument('--skip-data-prep', action='store_true', help="Do not re-split the dataset")
+    parser.add_argument('--limit', type=int, default=None, help="Smoke-test: лише перші N рядків кожного спліту")
+    parser.add_argument('--no-promote', action='store_true', help="Не робити ран чемпіоном навіть при кращому val")
     args = parser.parse_args()
 
     print("=" * 70)
@@ -108,14 +111,20 @@ def main():
         num_epochs=args.epochs,
         batch_size=args.batch_size,
         lr=args.lr,
-        seed=args.seed
+        seed=args.seed,
+        run_dir=run_dir,
+        limit=args.limit,
     )
+    best_weights = cv_history['best_weights_path']
 
-    thresholds = find_optimal_thresholds(model_name=args.model)
+    # Пороги рахуються на val саме для ваг цього рану -> run_dir/thresholds.json
+    thresholds, _ = find_optimal_thresholds(model_name=args.model, weights_path=best_weights,
+                                            out_path=os.path.join(run_dir, 'thresholds.json'))
 
     nlp_history = None
     if not args.skip_nlp:
-        nlp_history = train_nlp(num_epochs=10, model_name=args.model)
+        nlp_history = train_nlp(num_epochs=10, model_name=args.model,
+                                encoder_weights_path=best_weights, run_dir=run_dir)
     else:
         print("\n[3/4] ⏩ NLP training skipped with --skip-nlp")
 
@@ -126,6 +135,10 @@ def main():
         "run_name": run_name,
         "model_name": args.model,
         "parameters": vars(args),
+        "config": cv_history.get('config'),
+        "git_commit": git_commit_hash(),
+        "split_md5": split_hashes(),
+        "weights_path": best_weights,
         "duration": str(total_time),
         "cv_metrics": cv_history,
         "nlp_metrics": nlp_history,
@@ -146,6 +159,12 @@ Plot: {plot_file}
 """
     with open(os.path.join(run_dir, 'summary.txt'), 'w', encoding='utf-8') as f:
         f.write(summary_txt)
+
+    if not args.no_promote and not args.limit:
+        maybe_promote(run_dir, args.model, cv_history['best_val_auroc'],
+                      test_auroc=cv_history.get('final_test_auroc'),
+                      img_size=(cv_history.get('config') or {}).get('img_size', 256),
+                      thresholds=thresholds)
 
     print("\n" + summary_txt)
     print(f"🎉 COMPLETED! All artifacts in directory: {run_dir}")

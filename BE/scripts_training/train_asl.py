@@ -57,7 +57,15 @@ class AsymmetricLossOptimized(nn.Module):
         return loss
 
 def train_asl(model_name='xrv_densenet121', num_epochs=15, batch_size=16, lr=5e-5,
-              weight_decay=1e-4, dropout=0.2, seed=42, freeze_backbone_always=False):
+              weight_decay=1e-4, dropout=0.2, seed=42, freeze_backbone_always=False,
+              run_dir=None, limit=None):
+    """
+    run_dir: папка рану (data/experiments/run_XXX). Найкращі ваги -> run_dir/best.pth.
+             Обов'язкова: спільний файл у weights/ більше не перезаписується (P0-1).
+    limit:   взяти лише перші N рядків train/val/test (швидкий smoke-test).
+    """
+    if run_dir is None:
+        raise ValueError("train_asl: передай run_dir (ваги зберігаються в run_dir/best.pth)")
     torch.manual_seed(seed)
     np.random.seed(seed)
     import random; random.seed(seed)
@@ -67,12 +75,15 @@ def train_asl(model_name='xrv_densenet121', num_epochs=15, batch_size=16, lr=5e-
     print(f"\n[1/4] 🚀 ЧИСТЕ ТРЕНУВАННЯ (Maskable BCE + Linear Probing)")
     print(f"Модель: {model_name.upper()} | Base LR={lr} | Епох: {num_epochs}")
 
-    weights_dir = os.path.join(project_root, 'weights')
-    os.makedirs(weights_dir, exist_ok=True)
-    best_weights_path = os.path.join(weights_dir, 'strict_curriculum_weights.pth')
+    os.makedirs(run_dir, exist_ok=True)
+    best_weights_path = os.path.join(run_dir, 'best.pth')
+    if os.path.exists(best_weights_path):
+        raise FileExistsError(f"{best_weights_path} уже існує — новий ран має писати в нову папку")
 
     train_df = load_and_clean_labels(os.path.join(project_root, 'data', 'strict_train.csv'))
     val_df = load_and_clean_labels(os.path.join(project_root, 'data', 'strict_val.csv'))
+    if limit:
+        train_df, val_df = train_df.head(limit).copy(), val_df.head(limit).copy()
 
     is_xrv = (model_name == 'xrv_densenet121')
     train_dataset = MIMICDataset(train_df, image_dir=project_root,
@@ -105,27 +116,42 @@ def train_asl(model_name='xrv_densenet121', num_epochs=15, batch_size=16, lr=5e-
     scheduler = None
     patience = 4
     epochs_without_improvement = 0
-    criterion = AsymmetricLossOptimized(gamma_neg=3, gamma_pos=0, clip=0.05)
+    asl_params = dict(gamma_neg=3, gamma_pos=0, clip=0.05)
+    criterion = AsymmetricLossOptimized(**asl_params)
+    accum_steps = 4
+    warmup_epochs = 2
+    bb_lr_mult = 0.15 if 'convnext' in model_name else 0.35
+    bb_wd = weight_decay * 10 if 'convnext' in model_name else weight_decay
+    eta_min = 1e-5
+
+    # Повний конфіг рану — потрапляє в metrics.json
+    history['config'] = {
+        'model_name': model_name, 'num_epochs': num_epochs, 'batch_size': batch_size,
+        'accum_steps': accum_steps, 'effective_batch': batch_size * accum_steps,
+        'lr_head': lr, 'lr_head_warmup': lr * 5, 'lr_backbone': lr * bb_lr_mult, 'bb_lr_mult': bb_lr_mult,
+        'weight_decay_head': weight_decay, 'weight_decay_backbone': bb_wd,
+        'scheduler': f'CosineAnnealingLR(T_max={num_epochs - warmup_epochs}, eta_min={eta_min})',
+        'warmup_epochs_linear_probe': warmup_epochs, 'dropout': dropout, 'seed': seed,
+        'loss': 'ASL', 'asl_params': asl_params, 'uncertain_labels': 'U-Ignore (mask -1)',
+        'early_stop_patience': patience, 'img_size': 256, 'is_xrv': is_xrv,
+        'transforms_train': repr(train_dataset.transform), 'limit': limit,
+    }
 
     for epoch in range(num_epochs):
-        if epoch == 2 and not unfrozen:
+        if epoch == warmup_epochs and not unfrozen:
             print("\n🔥 Розморожуємо Backbone для Fine-Tuning (дискримінативні LR)...")
             for param in model.parameters(): param.requires_grad = True
-            bb_lr_mult = 0.15 if 'convnext' in model_name else 0.35
-            bb_wd = weight_decay * 10 if 'convnext' in model_name else weight_decay
-
             optimizer = optim.AdamW([
                 {'params': model.backbone.parameters(), 'lr': lr * bb_lr_mult, 'weight_decay': bb_wd},
                 {'params': model.classifier.parameters(), 'lr': lr, 'weight_decay': weight_decay},
             ])
-            scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=(num_epochs - 2), eta_min=1e-5)
+            scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=(num_epochs - warmup_epochs), eta_min=eta_min)
             unfrozen = True
 
         model.train()
         train_loss = 0.0
         loop = tqdm(train_loader, leave=False, desc=f"Ep {epoch + 1}/{num_epochs}")
 
-        accum_steps = 4
         optimizer.zero_grad()
 
         for batch_idx, (images, labels) in enumerate(loop):
@@ -204,6 +230,8 @@ def train_asl(model_name='xrv_densenet121', num_epochs=15, batch_size=16, lr=5e-
     model.eval()
 
     test_df = load_and_clean_labels(os.path.join(project_root, 'data', 'strict_test.csv'))
+    if limit:
+        test_df = test_df.head(limit).copy()
     test_dataset = MIMICDataset(test_df, image_dir=project_root,
                                 transform=get_transforms(is_train=False, is_xrv=is_xrv))
     test_loader = DataLoader(test_dataset, batch_size=16, shuffle=False)
@@ -222,6 +250,8 @@ def train_asl(model_name='xrv_densenet121', num_epochs=15, batch_size=16, lr=5e-
 
     history['final_test_auroc'] = float(np.mean(test_scores))
     history['per_class_test_auroc'] = per_class_test  # ← зберігай, знадобиться для таблиці в дипломі
+    history['best_val_auroc'] = float(best_auroc)
+    history['best_weights_path'] = best_weights_path
     print("\n📊 Per-class Test AUROC:")
     for name, val in per_class_test.items():
         print(f"  {name:<28}: {val:.4f}" if val is not None else f"  {name:<28}: н/д")

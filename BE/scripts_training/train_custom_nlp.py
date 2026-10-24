@@ -53,7 +53,26 @@ class MyCollate:
         return imgs, targets
 
 
-def train_nlp(num_epochs=10, model_name='densenet121'):
+def train_nlp(num_epochs=10, model_name='densenet121', encoder_weights_path=None, run_dir=None):
+    """
+    encoder_weights_path: ваги CV-енкодера (за замовчуванням — чемпіон з weights/champion.json).
+    run_dir: куди зберегти ваги NLP (run_dir/nlp.pth). Спільний weights/custom_nlp_weights.pth
+             більше не перезаписується (P0-1).
+    """
+    from datetime import datetime
+    if encoder_weights_path is None:
+        from model_registry import load_champion, champion_weights_path
+        champ = load_champion()
+        if champ['arch'] != model_name:
+            raise ValueError(f"Чемпіон — {champ['arch']}, а model_name={model_name}. Передай encoder_weights_path явно.")
+        encoder_weights_path = champion_weights_path(champ)
+    if run_dir is None:
+        run_dir = os.path.join(project_root, 'data', 'experiments', f"nlp_{datetime.now():%Y%m%d_%H%M%S}")
+    os.makedirs(run_dir, exist_ok=True)
+    save_path = os.path.join(run_dir, 'nlp.pth')
+    if os.path.exists(save_path):
+        raise FileExistsError(save_path)
+
     device = torch.device(
         "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
     print(f"\n[3/4] 📝 ТРЕНУВАННЯ МОВНОГО ДЕКОДЕРА (LSTM SCRIBE) ДЛЯ {model_name.upper()}...")
@@ -82,8 +101,8 @@ def train_nlp(num_epochs=10, model_name='densenet121'):
     val_loader = DataLoader(val_dataset, batch_size=16, shuffle=False, collate_fn=MyCollate(pad_idx=pad_idx))
 
     # Передаємо model_name у модель, щоб вона сама виставила правильний розмір (1024 або 2048)
-    encoder_path = os.path.join(project_root, 'weights', 'strict_curriculum_weights.pth')
-    model = CustomMedicalCaptioner(256, 512, len(vocab), encoder_path, model_name=model_name).to(device)
+    print(f"Енкодер: {model_name} <- {encoder_weights_path}")
+    model = CustomMedicalCaptioner(256, 512, len(vocab), encoder_weights_path, model_name=model_name).to(device)
 
     # Заморожуємо зір, вчимо лише міст і текст
     for param in model.encoder.parameters():
@@ -123,9 +142,11 @@ def train_nlp(num_epochs=10, model_name='densenet121'):
 
         print(f"NLP Епоха {epoch + 1:2d}: Train Loss: {avg_train:.4f} | Val Loss: {avg_val:.4f}")
 
-    save_path = os.path.join(project_root, 'weights', 'custom_nlp_weights.pth')
     torch.save(model.state_dict(), save_path)
-    print("✅ Ваги мовної моделі збережено!")
+    nlp_history['weights_path'] = save_path
+    nlp_history['encoder_weights_path'] = encoder_weights_path
+    nlp_history['vocab_size'] = len(vocab)
+    print(f"✅ Ваги мовної моделі збережено: {save_path}")
 
     return nlp_history
 
@@ -136,6 +157,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument('--model', type=str, default='convnext_tiny', help="Model architecture")
     parser.add_argument('--epochs', type=int, default=10, help="Number of epochs for NLP")
+    parser.add_argument('--encoder-weights', default=None, help="Ваги CV-енкодера (дефолт: чемпіон)")
+    parser.add_argument('--run-dir', default=None, help="Куди зберегти nlp.pth")
     args = parser.parse_args()
 
-    train_nlp(num_epochs=args.epochs, model_name=args.model)
+    train_nlp(num_epochs=args.epochs, model_name=args.model,
+              encoder_weights_path=args.encoder_weights, run_dir=args.run_dir)
