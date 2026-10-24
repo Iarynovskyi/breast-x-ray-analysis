@@ -1,0 +1,7 @@
+model:
+  arch: convnextv2_tiny
+  pretrained: true
+  dropout: 0.2
+  drop_path_rate: 0.25
+  backbone_lr_mult: 0.15          # як у train_asl для convnext: бекбон 1.5e-5 при lr 1e-4
+  backbone_wd_mult: 10.0

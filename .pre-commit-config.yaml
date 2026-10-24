@@ -1,0 +1,32 @@
+# pre-commit для MediScan. Лежить у корені git-репозиторію (pre-commit шукає конфіг тут),
+# а перевіряє лише новий пакет BE/: src, tests, configs, pyproject. Старі скрипти мігрують у фазі 2+.
+# Встановити хук: pre-commit install   |   Разово: pre-commit run --all-files
+default_language_version:
+  python: python3.12
+
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.2
+    hooks:
+      - id: ruff-check
+        args: [--fix, --config=BE/pyproject.toml]
+        files: ^BE/(src|tests)/.*\.py$
+      - id: ruff-format
+        args: [--config=BE/pyproject.toml]
+        files: ^BE/(src|tests)/.*\.py$
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: end-of-file-fixer
+        files: ^BE/(src|tests|configs)/|^BE/pyproject\.toml$|^\.pre-commit-config\.yaml$
+      - id: trailing-whitespace
+        files: ^BE/(src|tests|configs)/|^BE/pyproject\.toml$
+      - id: check-yaml
+        files: ^BE/configs/.*\.ya?ml$|^\.pre-commit-config\.yaml$
+      - id: check-json
+      - id: check-toml
+        files: ^BE/pyproject\.toml$
+      - id: check-added-large-files
+        args: [--maxkb=1000]   # ваги, CSV і знімки MIMIC не мають потрапити в git (DUA)
+      - id: detect-private-key

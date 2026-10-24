@@ -1,0 +1,10 @@
+# Налаштування API (mediscan serve). Не конфіг рану.
+api:
+  host: 127.0.0.1
+  port: 8000
+  device: auto                      # auto | cuda | cpu
+  # CORS: лише локальний демо-фронтенд (будь-який порт localhost / 127.0.0.1); без allow_credentials
+  cors_origin_regex: "^https?://(localhost|127\\.0\\.0\\.1)(:\\d+)?$"
+  max_upload_mb: 20
+  cam_method: gradcam               # gradcam | hirescam
+  nlp: true                         # false -> global_report порожній рядок (без NLP-моделі)

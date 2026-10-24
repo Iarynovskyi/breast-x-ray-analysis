@@ -1,0 +1,24 @@
+# Базовий конфіг MediScan. Шляхи — відносно BE/ (див. src/mediscan/paths.py).
+# Розміщення після фази 5 (24.10.2026).
+
+paths:
+  data_root: data
+  images_root: data/raw/mimic-cxr-jpg/files       # jpg_path у CSV: p10/p100.../s.../x.jpg
+  raw_root: data/raw/mimic-cxr-jpg                # mimic-cxr-2.0.0-{metadata,chexpert}.csv.gz, test-set-labeled
+  splits_root: data/processed/splits/strict_v2    # strict_{train,val,test}.csv, mini_metadata_labels_final.csv, manifest.json
+  nlp_root: data/processed/nlp                    # reports_clean.csv, multimodal_dataset.csv
+  interim_root: data/interim                      # harvest/, downloads/, logs/
+  runs_root: runs                                 # run_NNN_<arch>_<tag>/, _smoke/, legacy/
+  models_root: models                             # champion.json, champion_<arch>.pth, nlp/, legacy/
+  logs_root: logs
+
+runtime:
+  seed: 42
+  device: auto                # auto | cuda | mps | cpu
+  num_workers: 2              # Windows: більше вичерпує commit charge
+  deterministic: false
+  cudnn_benchmark: false      # як у старому train_asl
+
+logging:
+  level: INFO
+  console: true

@@ -1,0 +1,16 @@
+# Рецепт scripts_training/train_asl.py без змін (AMP/EMA/нові LR — P1-1, окремим порівняльним раном).
+train:
+  epochs: 14
+  batch_size: 16
+  lr: 1.0e-4                      # голова; бекбон = lr * model.backbone_lr_mult
+  weight_decay: 1.0e-4
+  accum_steps: 4                  # ефективний батч = batch_size * accum_steps
+  warmup_epochs: 2                # linear probing: бекбон заморожений
+  head_warmup_lr_mult: 5.0
+  eta_min: 1.0e-5                 # CosineAnnealingLR(T_max = epochs - warmup_epochs)
+  patience: 4
+  loss: asl
+  asl_gamma_neg: 3.0
+  asl_gamma_pos: 0.0
+  asl_clip: 0.05
+  test_batch_size: 16

@@ -1,0 +1,7 @@
+model:
+  arch: xrv_densenet121
+  pretrained: true
+  dropout: 0.2
+  drop_path_rate: null
+  backbone_lr_mult: 0.35
+  backbone_wd_mult: 1.0
