@@ -1,0 +1,12 @@
+# Рецепт run_046 (найкращий одиночний, val 0.8008): convnext_small_ema + бекбон LR x0.3 + ASL gamma_neg 2 + Platt.
+# Спільна база для експериментів 26.10b (cs_parent_*, cs_uncertain_perclass). Сам по собі = повтор run_046 з Platt.
+# ~10 епох x ~16 хв на RTX 5070 Laptop (коли GPU не ділиться) ≈ 2 год 40 хв.
+defaults: [experiment/convnext_small_ema]
+experiment:
+  tag: cs046
+  description: рецепт run_046 (EMA, bb_lr x0.3, gamma_neg 2) + Platt
+model:
+  backbone_lr_mult: 0.3
+train:
+  asl_gamma_neg: 2.0
+  temperature: platt

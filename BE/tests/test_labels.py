@@ -50,3 +50,28 @@ def test_reads_csv_path(raw_df, tmp_path):
     raw_df.to_csv(p, index=False)
     out = load_and_clean_labels(str(p))
     assert out[LABELS[0]].tolist() == [0.0, 1.0, 0.0, -1.0, 0.0, 1.0]
+
+
+def test_cooccurrence_and_no_finding_conflicts():
+    import numpy as np
+    import pandas as pd
+
+    from mediscan.constants import LABELS
+    from mediscan.data.stats import cooccurrence, format_cooccurrence
+
+    df = pd.DataFrame(np.nan, index=range(6), columns=list(LABELS))
+    df.loc[0, ["No Finding", "Fracture"]] = 1  # суперечність
+    df.loc[1, ["No Finding", "Support Devices"]] = 1  # сумісно за CheXpert
+    df.loc[2, "No Finding"] = 1
+    df.loc[2, "Edema"] = -1  # невизначена патологія
+    df.loc[3, ["Edema", "Pleural Effusion"]] = 1
+    df.loc[4, "Edema"] = 1
+    df.loc[5, "Fracture"] = 0
+    res = cooccurrence(df)
+    assert res["counts"]["Edema"]["Pleural Effusion"] == 1 and res["positives"]["Edema"] == 2
+    assert res["fraction_given_row"]["Edema"]["Pleural Effusion"] == 0.5
+    assert res["fraction_given_row"]["Pleural Effusion"]["Edema"] == 1.0
+    nf = res["no_finding"]
+    assert nf["n_no_finding"] == 3 and nf["with_any_other"] == 2 and nf["with_any_pathology"] == 1
+    assert nf["by_class"]["Fracture"] == 1 and nf["with_uncertain_pathology"] == 1
+    assert "Frac" in format_cooccurrence(res) and "—" in format_cooccurrence(res)  # клас без позитивів

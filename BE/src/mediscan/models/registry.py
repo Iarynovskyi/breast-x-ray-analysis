@@ -96,8 +96,9 @@ def load_champion():
 
 
 def champion_weights_path(info=None):
+    """Ваги одиночного чемпіона (для ансамблю — None: ваги в info["members"])."""
     info = info or load_champion()
-    return _abs(info["weights"])
+    return None if is_ensemble(info) else _abs(info["weights"])
 
 
 def champion_thresholds(info=None):
@@ -108,6 +109,56 @@ def champion_thresholds(info=None):
         with open(_abs(thr), encoding="utf-8") as f:
             thr = json.load(f)
     return thr or {}
+
+
+def champion_calibration(info=None):
+    """Калібрування чемпіона {"method", "params"} або None (некалібрований -> sigmoid без змін).
+
+    Читає новий формат (поле `calibration`) і старий (`temperature` + `temperature_method`, до 26.10).
+    """
+    from mediscan.evaluation.calibration import normalize_spec
+
+    info = info or load_champion()
+    if info.get("calibration"):
+        return normalize_spec(info["calibration"])
+    if info.get("temperature") is not None:
+        return normalize_spec(
+            {"temperature": info["temperature"], "temperature_method": info.get("temperature_method")}
+        )
+    return None
+
+
+def champion_temperature(info=None):
+    """Сумісність: вектор T чемпіона (None для Platt або некаліброваного)."""
+    from mediscan.evaluation.calibration import temperature_vector
+
+    spec = champion_calibration(info)
+    if spec is None or spec["method"] == "platt":
+        return None
+    return temperature_vector(spec["params"]["temperature"])
+
+
+def run_calibration_extra(run_dir) -> dict:
+    """Поля для champion.json з <run_dir>/temperature.json (порожньо, якщо ран не калібровано)."""
+    from mediscan.evaluation.calibration import boundary_warnings, normalize_spec
+
+    p = os.path.join(_abs(run_dir), "temperature.json")
+    if not os.path.exists(p):
+        return {}
+    with open(p, encoding="utf-8") as f:
+        t = json.load(f)
+    spec = normalize_spec(t)
+    if spec is None:
+        return {}
+    return {
+        "calibration": spec,
+        "ece_mean_crossfit": round(t["mean"]["ece_after_crossfit"], 4),
+        "ece_mean_before": round(t["mean"]["ece_before"], 4),
+        "calibration_warnings": boundary_warnings(spec),
+    }
+
+
+run_temperature_extra = run_calibration_extra  # стара назва (пайплайн до 26.10)
 
 
 def build_model(arch, weights_path, device=None):
@@ -121,9 +172,70 @@ def build_model(arch, weights_path, device=None):
     return model.to(device).eval()
 
 
+def is_ensemble(info) -> bool:
+    return (info or {}).get("kind") == "ensemble"
+
+
 def load_champion_model(device=None):
+    """Модель чемпіона: MIMICModel або (kind=ensemble) EnsembleModel, що усереднює логіти членів."""
     info = load_champion()
+    if is_ensemble(info):
+        from mediscan.models.ensemble import EnsembleModel
+
+        device = device or get_device()
+        members = [build_model(m["arch"], m["weights"], device) for m in info["members"]]
+        return EnsembleModel(members, [m["run"] for m in info["members"]]).to(device).eval(), info
     return build_model(info["arch"], info["weights"], device), info
+
+
+def promote_ensemble(ens_dir, val_auroc, test_auroc=None, thresholds=None, extra=None):
+    """Ансамбль -> champion.json (kind=ensemble, members). Ваги членів КОПІЮЮТЬСЯ в models/ensemble/<ens>/
+    (нічого не перезаписується; оригінали лишаються в runs/<член>/best.pth)."""
+    with open(os.path.join(_abs(ens_dir), "members.json"), encoding="utf-8") as f:
+        spec = json.load(f)
+    name = os.path.basename(os.path.normpath(ens_dir))
+    dst_dir = os.path.join(WEIGHTS_DIR, "ensemble", name)
+    os.makedirs(dst_dir, exist_ok=True)
+    members = []
+    for m in spec["members"]:
+        src = _abs(m["weights"]) if m.get("weights") else os.path.join(_abs(m["run_dir"]), "best.pth")
+        if not os.path.exists(src):
+            raise FileNotFoundError(f"Немає ваг члена {m['run']}: {src}")
+        dst = os.path.join(dst_dir, f"{m['run']}.pth")
+        if not os.path.exists(dst):
+            shutil.copy2(src, dst)
+        md5 = file_md5(dst)
+        if m.get("weights_md5") and md5 != m["weights_md5"]:
+            raise ValueError(
+                f"md5 ваг {m['run']} не збігається з members.json: ваги змінились після створення ансамблю"
+            )
+        members.append(
+            {"run": m["run"], "run_dir": m["run_dir"], "arch": m["arch"], "weights": _rel(dst), "weights_md5": md5}
+        )
+    previous = previous_champion_entry(ens_dir)
+    info = {
+        "kind": "ensemble",
+        "arch": "ensemble",
+        "run": name,
+        "run_dir": _rel(_abs(ens_dir)),
+        "weights": None,
+        "members": members,
+        "combine": spec.get("combine", "mean_raw_logits"),
+        "val_auroc": None if val_auroc is None else round(float(val_auroc), 4),
+        "test_auroc": None if test_auroc is None else round(float(test_auroc), 4),
+        "img_size": DEFAULT_IMG_SIZE,
+        "transforms": DEFAULT_TRANSFORMS,
+        "thresholds": thresholds,
+        "split_md5": split_hashes(),
+        "promoted_at": datetime.now().isoformat(timespec="seconds"),
+        "previous_champion": previous,
+    }
+    if extra:
+        info.update(extra)
+    with open(CHAMPION_JSON, "w", encoding="utf-8") as f:
+        json.dump(info, f, ensure_ascii=False, indent=4)
+    print(f"🏆 Новий чемпіон — ансамбль {name} ({len(members)} членів) val={info['val_auroc']}")
+    return info
 
 
 def promote_to_champion(
@@ -137,6 +249,7 @@ def promote_to_champion(
     if not os.path.exists(src):
         raise FileNotFoundError(src)
     os.makedirs(WEIGHTS_DIR, exist_ok=True)
+    previous = previous_champion_entry(run_dir)
     dst = os.path.join(WEIGHTS_DIR, f"champion_{arch}.pth")
     if os.path.abspath(src) != os.path.abspath(dst):
         shutil.copy2(src, dst)
@@ -154,6 +267,7 @@ def promote_to_champion(
         "thresholds": thresholds,
         "split_md5": split_hashes(),
         "promoted_at": datetime.now().isoformat(timespec="seconds"),
+        "previous_champion": previous,
     }
     if extra:
         info.update(extra)
@@ -163,9 +277,31 @@ def promote_to_champion(
     return info
 
 
-def update_champion(**fields):
-    """Оновлює поля в champion.json (напр. перераховані пороги), не чіпаючи ваги."""
+def previous_champion_entry(new_run_dir) -> dict | None:
+    """Хто був чемпіоном до промоушну new_run_dir (для звіту: Δ до попереднього чемпіона).
+
+    Повторний промоушн того самого рану зберігає вже записаного попередника.
+    """
+    try:
+        cur = load_champion()
+    except FileNotFoundError:
+        return None
+    if os.path.normpath(_abs(cur["run_dir"])) == os.path.normpath(_abs(str(new_run_dir))):
+        return cur.get("previous_champion")
+    return {
+        "run": cur.get("run"),
+        "run_dir": cur.get("run_dir"),
+        "arch": cur.get("arch"),
+        "val_auroc": cur.get("val_auroc"),
+        "kind": cur.get("kind", "single"),
+    }
+
+
+def update_champion(remove=(), **fields):
+    """Оновлює поля в champion.json (напр. перераховані пороги), не чіпаючи ваги. remove — застарілі ключі."""
     info = load_champion()
+    for k in remove:
+        info.pop(k, None)
     info.update(fields)
     info["updated_at"] = datetime.now().isoformat(timespec="seconds")
     with open(CHAMPION_JSON, "w", encoding="utf-8") as f:
@@ -258,6 +394,18 @@ def nlp_config_path():
     return os.path.join(WEIGHTS_DIR, "nlp", "nlp_config.json")
 
 
+def _check_not_worse(val, force):
+    try:
+        cur = load_champion()
+    except FileNotFoundError:
+        return
+    if not force and cur.get("val_auroc") is not None and val <= cur["val_auroc"]:
+        raise ValueError(
+            f"Поточний чемпіон {cur['arch']} ({cur['run']}) має val {cur['val_auroc']} >= {val}. "
+            "Потрібен force=True, якщо все одно треба."
+        )
+
+
 def promote_run(run, arch=None, from_weights=None, val_auroc=None, test_auroc=None, force=False, runs_root=None):
     """Ручна реєстрація чемпіона з наявного рану (логіка колишнього promote_champion.py).
 
@@ -269,6 +417,19 @@ def promote_run(run, arch=None, from_weights=None, val_auroc=None, test_auroc=No
     if os.path.exists(mpath):
         with open(mpath, encoding="utf-8") as f:
             metrics = json.load(f)
+    if os.path.exists(os.path.join(run_dir, "members.json")):  # ансамбль (mediscan ensemble)
+        val = val_auroc if val_auroc is not None else (metrics.get("val_summary") or {}).get("macro_auroc_14")
+        if val is None:
+            raise ValueError("Немає val AUROC ансамблю в metrics.json")
+        _check_not_worse(val, force)
+        if (metrics.get("split_md5") or split_hashes()) != split_hashes():
+            raise ValueError("Ансамбль пораховано на іншому спліті, ніж поточні strict_*.csv")
+        thr = None
+        tpath = os.path.join(run_dir, "thresholds.json")
+        if os.path.exists(tpath):
+            with open(tpath, encoding="utf-8") as f:
+                thr = json.load(f)
+        return promote_ensemble(run_dir, val, test_auroc, thresholds=thr, extra=run_calibration_extra(run_dir) or None)
     arch = arch or metrics.get("model_name")
     if not arch:
         raise ValueError("Не вдалося визначити архітектуру: передай arch")
@@ -284,15 +445,7 @@ def promote_run(run, arch=None, from_weights=None, val_auroc=None, test_auroc=No
     test = test_auroc if test_auroc is not None else cv.get("final_test_auroc")
     if val is None:
         raise ValueError("Немає val AUROC: передай val_auroc")
-    try:
-        cur = load_champion()
-        if not force and cur.get("val_auroc") is not None and val <= cur["val_auroc"]:
-            raise ValueError(
-                f"Поточний чемпіон {cur['arch']} ({cur['run']}) має val {cur['val_auroc']} >= {val}. "
-                "Потрібен force=True, якщо все одно треба."
-            )
-    except FileNotFoundError:
-        pass
+    _check_not_worse(val, force)
 
     thr_path = os.path.join(run_dir, "thresholds.json")
     thresholds = None
@@ -300,4 +453,6 @@ def promote_run(run, arch=None, from_weights=None, val_auroc=None, test_auroc=No
         with open(thr_path, encoding="utf-8") as f:
             thresholds = json.load(f)
     img_size = (metrics.get("config") or {}).get("img_size", DEFAULT_IMG_SIZE)
-    return promote_to_champion(run_dir, arch, val, test, img_size=img_size, thresholds=thresholds)
+    return promote_to_champion(
+        run_dir, arch, val, test, img_size=img_size, thresholds=thresholds, extra=run_calibration_extra(run_dir) or None
+    )

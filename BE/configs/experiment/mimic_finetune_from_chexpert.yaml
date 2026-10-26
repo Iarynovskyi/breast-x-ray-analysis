@@ -1,0 +1,13 @@
+# Завдання 5 (26.10b): донавчання на MIMIC з ваг CheXpert-претрейну (рецепт run_046 + Platt).
+# ОБОВ'ЯЗКОВО передай ваги претрейн-рану (без них пайплайн зупиниться до створення теки рану):
+#   mediscan train experiment=mimic_finetune_from_chexpert model.init_from=runs/run_NNN_convnext_small_chexpert_pre/best.pth
+# Голова та сама (14 класів CheXpert = 14 класів MIMIC), тож linear probing скорочено до 1 епохи.
+# Час (оцінка): як run_046 — ~16 хв/епоха, 10 епох ≈ 2 год 40 хв.
+defaults: [experiment/cs046_base]
+experiment:
+  tag: ft_chexpert
+  description: run_046 recipe, init from CheXpert-pretrained convnext_small
+model:
+  init_from: runs/SET_ME_chexpert_pretrain_run/best.pth
+train:
+  warmup_epochs: 1

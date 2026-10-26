@@ -114,3 +114,36 @@ def test_numbered_run_name_and_final_test(synthetic_project: Path):
     metrics = json.loads((run_dir / "metrics.json").read_text(encoding="utf-8"))
     assert "final_test_auroc" in metrics["cv_metrics"]
     assert metrics["config"]["effective_batch"] == 8
+
+
+def test_ema_and_temperature_run(synthetic_project: Path):
+    """EMA: вибір по EMA-моделі, сира модель у val_macro_raw; temperature.json і відкалібровані ймовірності."""
+    import torch
+
+    from mediscan.models.classifier import MIMICModel
+    from mediscan.training.pipeline import run_experiment
+
+    cfg = _cfg(
+        synthetic_project,
+        [
+            "data.limit=null",
+            "experiment.tag=ema",
+            "train.ema=true",
+            "train.ema_decay=0.9",
+            "train.temperature=per_class",
+        ],
+    )
+    run_dir = run_experiment(cfg, promote=False)
+    with open(run_dir / "history.csv", encoding="utf-8") as f:
+        hist = list(csv.DictReader(f))
+    assert all(h["ema"] == "1" and h["val_macro_raw"] != "" for h in hist)
+    metrics = json.loads((run_dir / "metrics.json").read_text(encoding="utf-8"))
+    assert metrics["cv_metrics"]["best_weights_are_ema"] is True and metrics["config"]["ema"] is True
+    assert metrics["calibration"]["method"] == "per_class"
+    temp = json.loads((run_dir / "temperature.json").read_text(encoding="utf-8"))
+    assert set(temp["temperature"]) == set(LABELS)
+    npz = np.load(run_dir / "predictions_val.npz", allow_pickle=False)
+    assert {"logits", "probs_raw", "probs"} <= set(npz.files)
+    MIMICModel("resnet18", pretrained=False).load_state_dict(
+        torch.load(run_dir / "best.pth", map_location="cpu", weights_only=True), strict=True
+    )

@@ -29,6 +29,8 @@ def target_layers(model) -> list:
         return [bb.features[-1]]
     if hasattr(bb, "layer4"):  # resnet
         return [bb.layer4[-1]]
+    if hasattr(bb, "conv_head"):  # timm EfficientNet / EfficientNetV2: остання 1x1-згортка перед пулінгом
+        return [bb.conv_head]
     if isinstance(bb, torch.nn.Sequential):  # XRV: backbone = xrv_model.features
         return [bb[-1]]
     raise ValueError(f"Невідомо, який шар брати для CAM у {type(bb).__name__}")

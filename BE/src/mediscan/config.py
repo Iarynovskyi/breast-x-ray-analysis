@@ -27,6 +27,10 @@ class ConfigError(ValueError):
     """Невідомий ключ, поганий override або некоректне значення в конфігу."""
 
 
+UNCERTAIN_POLICIES = ("ignore", "ones", "zeros", "per_class", "soft")
+UNCERTAIN_CLASS_RULES = ("ones", "zeros", "ignore", "soft")
+
+
 class _Loader(yaml.SafeLoader):
     """SafeLoader, що читає `1e-4` як float (PyYAML за YAML 1.1 лишає це рядком)."""
 
@@ -62,6 +66,8 @@ class PathsConfig:
     runs_root: str = "runs"
     models_root: str = "models"
     logs_root: str = "logs"
+    # CheXpert-v1.0-small (претрейн): тека, що МІСТИТЬ CheXpert-v1.0-small/{train.csv, valid.csv, train/, valid/}
+    chexpert_root: str = "data/raw/chexpert"
 
 
 @dataclass
@@ -83,16 +89,33 @@ class LoggingConfig:
 class DataConfig:
     """Спліт і препроцесинг. CSV лежать у paths.data_root."""
 
+    dataset: str = "mimic"  # mimic | chexpert (CheXpert-v1.0-small, data/chexpert.py)
     split: str = "strict_v2"
     train_csv: str = "strict_train.csv"
     val_csv: str = "strict_val.csv"
     test_csv: str = "strict_test.csv"
-    uncertain_policy: str = "ignore"  # U-Ignore: -1 маскується (інші політики — P1-2)
+    # Невизначені (-1) у TRAIN (P1-2): ignore (маска) | ones | zeros | per_class (uncertain_map) | soft.
+    # Оцінка (val/test) — завжди U-Ignore.
+    uncertain_policy: str = "ignore"
+    # per_class: клас -> ones | zeros | ignore | soft; не вказані — ignore. Дефолт — CheXpert (Irvin et al., 2019)
+    uncertain_map: dict = field(
+        default_factory=lambda: {
+            "Atelectasis": "ones",
+            "Edema": "ones",
+            "Cardiomegaly": "zeros",
+            "Consolidation": "zeros",
+            "Pleural Effusion": "zeros",
+        }
+    )
+    uncertain_soft_range: list = field(default_factory=lambda: [0.55, 0.85])  # soft: -1 -> U(a, b) щокроку
+    # «Порожній батько при позитивній дитині» (data/hierarchy.py), лише train: zero (як було) | ignore | propagate
+    parent_blank_policy: str = "zero"
     img_size: int = 256
     # train: випадковий clip_limit з (1, clahe_clip_train); eval: фіксований (clahe_clip_eval, clahe_clip_eval)
     clahe_clip_train: float = 2.5
     clahe_clip_eval: float = 2.0
     limit: int | None = None  # лише перші N рядків кожного спліту (smoke)
+    chexpert_val_frac: float = 0.05  # chexpert: частка ПАЦІЄНТІВ train.csv у власний val (GroupShuffleSplit, seed)
 
 
 @dataclass
@@ -103,6 +126,8 @@ class ModelConfig:
     drop_path_rate: float | None = None  # None = як раніше: 0.25 для convnext, без drop path для інших
     backbone_lr_mult: float = 0.35  # LR бекбона = train.lr * mult після розморожування
     backbone_wd_mult: float = 1.0  # weight decay бекбона = train.weight_decay * mult
+    # Ініціалізація з претрейн-рану (напр. CheXpert): шлях до best.pth (strict, та сама архітектура й 14 класів)
+    init_from: str | None = None
 
 
 @dataclass
@@ -123,6 +148,12 @@ class TrainConfig:
     asl_gamma_pos: float = 0.0
     asl_clip: float = 0.05
     test_batch_size: int = 16
+    # EMA ваг (P1-1): оцінка, вибір best epoch і early stop — по EMA-моделі; best.pth = EMA-ваги
+    ema: bool = False
+    ema_decay: float = 0.999
+    ema_warmup: bool = False  # timm ModelEmaV3 use_warmup: decay наростає на початку
+    # Калібрування після тренування (на val): none | global | per_class (temperature) | platt
+    temperature: str = "none"
 
 
 @dataclass
@@ -238,10 +269,39 @@ def _build_section(cls: type, values: Any, section: str) -> Any:
     return cls(**kwargs)
 
 
+def _validate(cfg: Config) -> Config:
+    from mediscan.constants import LABELS
+
+    d = cfg.data
+    if d.uncertain_policy not in UNCERTAIN_POLICIES:
+        raise ConfigError(f"data.uncertain_policy: {d.uncertain_policy!r}; дозволено {' | '.join(UNCERTAIN_POLICIES)}")
+    bad = {k: v for k, v in (d.uncertain_map or {}).items() if k not in LABELS or v not in UNCERTAIN_CLASS_RULES}
+    if bad:
+        raise ConfigError(f"data.uncertain_map: невідомі класи або правила {bad}; правила {UNCERTAIN_CLASS_RULES}")
+    rng = d.uncertain_soft_range
+    if not (isinstance(rng, list | tuple) and len(rng) == 2 and 0.0 <= float(rng[0]) <= float(rng[1]) <= 1.0):
+        raise ConfigError(f"data.uncertain_soft_range має бути [a, b], 0 <= a <= b <= 1; отримано {rng!r}")
+    if d.dataset not in ("mimic", "chexpert"):
+        raise ConfigError(f"data.dataset: {d.dataset!r}; дозволено mimic | chexpert")
+    if d.dataset == "chexpert" and d.parent_blank_policy != "zero":
+        raise ConfigError("data.parent_blank_policy для chexpert не підтримується (потрібен сирий chexpert MIMIC)")
+    if not 0.0 < d.chexpert_val_frac < 0.5:
+        raise ConfigError(f"data.chexpert_val_frac має бути в (0, 0.5), отримано {d.chexpert_val_frac}")
+    if d.parent_blank_policy not in ("zero", "ignore", "propagate"):
+        raise ConfigError(f"data.parent_blank_policy: {d.parent_blank_policy!r}; дозволено zero | ignore | propagate")
+    if cfg.model.init_from is not None and not str(cfg.model.init_from).strip():
+        raise ConfigError("model.init_from: порожній шлях")
+    if cfg.train.temperature not in ("none", "global", "per_class", "platt"):
+        raise ConfigError(f"train.temperature: {cfg.train.temperature!r}; дозволено none | global | per_class | platt")
+    if not 0.0 < cfg.train.ema_decay < 1.0:
+        raise ConfigError(f"train.ema_decay має бути в (0, 1), отримано {cfg.train.ema_decay}")
+    return cfg
+
+
 def config_from_dict(data: dict[str, Any]) -> Config:
     typed = {name: _build_section(cls, data.get(name), name) for name, cls in _TYPED_SECTIONS.items()}
     extra = {k: copy.deepcopy(v) for k, v in data.items() if k not in _TYPED_SECTIONS}
-    return Config(**typed, extra=extra)
+    return _validate(Config(**typed, extra=extra))
 
 
 def load_config(*files: str | Path, overrides: list[str] | tuple[str, ...] = ()) -> Config:

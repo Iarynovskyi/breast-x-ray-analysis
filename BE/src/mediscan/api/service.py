@@ -78,6 +78,8 @@ class MediScanService:
         nlp: NLPComponents | None = None,
         cam_method: str = "gradcam",
         thresholds_source: str = "champion.json",
+        temperature=None,
+        calibration=None,
     ):
         self.cv_model = cv_model.to(device).eval()
         self.arch = arch
@@ -87,6 +89,16 @@ class MediScanService:
         self.nlp = nlp
         self.cam_method = cam_method
         self.thresholds_source = thresholds_source
+        # Калібрування чемпіона: p = sigmoid(a·logit + b) (temperature: a = 1/T, b = 0; Platt: a, b по класах).
+        # Пороги в champion.json — на цій шкалі. `temperature=` лишено для сумісності (вектор T).
+        from mediscan.evaluation.calibration import normalize_spec, spec_affine
+
+        if calibration is None and temperature is not None:
+            calibration = {"method": "per_class", "params": {"temperature": list(map(float, temperature))}}
+        self.calibration = normalize_spec(calibration)
+        aff = spec_affine(self.calibration) if self.calibration else None
+        self._scale = None if aff is None else torch.as_tensor(aff[0], dtype=torch.float32)
+        self._bias = None if aff is None else torch.as_tensor(aff[1], dtype=torch.float32)
         self.transform = get_transforms(is_train=False, is_xrv=arch == "xrv_densenet121")
         self._cam = None
         self._lock = threading.Lock()  # GradCAM-хуки й спільна модель не потокобезпечні
@@ -95,7 +107,12 @@ class MediScanService:
     @classmethod
     def from_champion(cls, device=None, use_nlp: bool = True, cam_method: str = "gradcam") -> MediScanService:
         from mediscan.models.captioner import CustomMedicalCaptioner, Vocabulary
-        from mediscan.models.registry import champion_thresholds, load_champion_model, nlp_config_path
+        from mediscan.models.registry import (
+            champion_calibration,
+            champion_thresholds,
+            load_champion_model,
+            nlp_config_path,
+        )
         from mediscan.paths import get_paths
         from mediscan.utils.device import get_device
 
@@ -113,7 +130,12 @@ class MediScanService:
             if len(vocab) != cfg["vocab_size"]:
                 raise RuntimeError(f"vocab.json: {len(vocab)} токенів, а NLP-ваги — {cfg['vocab_size']}")
             cap = CustomMedicalCaptioner(
-                cfg["embed_size"], cfg["hidden_size"], len(vocab), None, model_name=cfg["encoder_arch"]
+                cfg["embed_size"],
+                cfg["hidden_size"],
+                len(vocab),
+                None,
+                model_name=cfg["encoder_arch"],
+                decoder=cfg.get("decoder", "lstm"),
             )
             cap.load_state_dict(
                 torch.load(paths.root / cfg["weights"], map_location="cpu", weights_only=True), strict=True
@@ -134,6 +156,7 @@ class MediScanService:
             nlp,
             cam_method,
             thresholds_source=f"champion.json ({info['run']})",
+            calibration=champion_calibration(info),
         )
 
     # -------------------------------------------------------------- операції
@@ -143,6 +166,14 @@ class MediScanService:
             raise BadInput("Файл не є зображенням (JPEG/PNG)")
         rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
         return self.transform(image=rgb)["image"].unsqueeze(0).to(self.device)
+
+    @torch.no_grad()
+    def probabilities(self, x: torch.Tensor) -> np.ndarray:
+        """Ймовірності CV-моделі (для ансамблю — середні логіти членів) з урахуванням калібрування чемпіона."""
+        logits = self.cv_model(x).float()
+        if self._scale is not None:
+            logits = logits * self._scale.to(logits.device) + self._bias.to(logits.device)
+        return torch.sigmoid(logits).cpu().numpy()
 
     def report(self, x: torch.Tensor) -> str:
         if self.nlp is None:
@@ -164,7 +195,7 @@ class MediScanService:
     def analyze(self, image_bytes: bytes) -> dict:
         x = self.preprocess(image_bytes)
         with self._lock, torch.no_grad():
-            probs = torch.sigmoid(self.cv_model(x))[0].float().cpu().numpy()
+            probs = self.probabilities(x)[0]
             text = self.report(x)
         return {"status": "success", "global_report": text, "predictions": decide(probs, self.thresholds)}
 
@@ -197,5 +228,9 @@ class MediScanService:
             "nlp_loaded": self.nlp is not None,
             "nlp_decoding": self.nlp.decoding.get("method") if self.nlp else None,
             "cam_method": self.cam_method,
+            "calibrated": self.calibration is not None,
+            "calibration_method": self.calibration["method"] if self.calibration else None,
+            "kind": self.info.get("kind", "single"),
+            "members": [m["run"] for m in self.info.get("members") or []] or None,
             "version": __version__,
         }

@@ -2,6 +2,9 @@
 
 npz містить probs, labels і ідентифікатори (dicom_id, subject_id, study_id, ViewPosition, jpg_path),
 щоб фігури й Grad-CAM будувались без повторного інференсу. Це похідні дані MIMIC: не комітити.
+Якщо ран відкалібровано (temperature.json: temperature або Platt): probs — ВІДКАЛІБРОВАНІ (як віддає API),
+probs_raw — sigmoid(logits),
+logits — сирі логіти (для повторного калібрування).
 """
 
 from __future__ import annotations
@@ -25,9 +28,32 @@ def predict_loader(model, loader, device) -> tuple[np.ndarray, np.ndarray]:
     return np.vstack(probs), np.vstack(labels)
 
 
-def save_predictions(path: str | Path, probs: np.ndarray, labels: np.ndarray, df=None, meta=None) -> Path:
+@torch.no_grad()
+def predict_logits(model, loader, device) -> tuple[np.ndarray, np.ndarray]:
+    """Як predict_loader, але сирі логіти (для калібрування й ансамблів)."""
+    model.eval()
+    logits, labels = [], []
+    for images, y in loader:
+        logits.append(model(images.to(device)).float().cpu().numpy())
+        labels.append(y.numpy())
+    return np.vstack(logits), np.vstack(labels)
+
+
+def save_predictions(
+    path: str | Path,
+    probs: np.ndarray,
+    labels: np.ndarray,
+    df=None,
+    meta=None,
+    logits: np.ndarray | None = None,
+    probs_raw: np.ndarray | None = None,
+) -> Path:
     path = Path(path)
     extra = {}
+    if logits is not None:
+        extra["logits"] = logits.astype(np.float32)
+    if probs_raw is not None:
+        extra["probs_raw"] = probs_raw.astype(np.float32)
     if df is not None:
         for col in ID_COLUMNS:
             if col in df.columns:
@@ -87,14 +113,22 @@ def predict_run(run: str, split: str = "val", final: bool = False, num_workers: 
     model = build_model(arch, str(weights), device)
     df = load_labels(str(paths.split(f"strict_{split}.csv")))
     ds = MIMICDataset(df, str(paths.images_root), get_transforms(False, arch == "xrv_densenet121"))
-    probs, labels = predict_loader(model, DataLoader(ds, batch_size=batch_size, num_workers=num_workers), device)
+    from mediscan.evaluation.calibration import apply_calibration, apply_temperature, load_run_calibration
+
+    logits, labels = predict_logits(model, DataLoader(ds, batch_size=batch_size, num_workers=num_workers), device)
+    calibration = load_run_calibration(run_dir)
+    probs = apply_calibration(logits, calibration)
     out = run_dir / f"predictions_{split}.npz"
     save_predictions(
         out,
         probs,
         labels,
         df,
+        logits=logits,
+        probs_raw=apply_temperature(logits, None) if calibration is not None else None,
         meta={
+            "calibrated": calibration is not None,
+            "calibration_method": calibration["method"] if calibration else None,
             "run": run_dir.name,
             "arch": arch,
             "split": split,

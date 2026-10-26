@@ -14,3 +14,9 @@ train:
   asl_gamma_pos: 0.0
   asl_clip: 0.05
   test_batch_size: 16
+  # EMA ваг (вимкнено за замовчуванням, щоб baseline/run037 відтворювались як раніше)
+  ema: false
+  ema_decay: 0.999
+  ema_warmup: false
+  # Калібрування на val після тренування (назва поля історична): не змінює AUROC і навчання, лише шкалу ймовірностей і порогів
+  temperature: platt              # post-hoc калібрування на val: none | global | per_class | platt (з 26.10)

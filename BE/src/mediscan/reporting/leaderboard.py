@@ -19,6 +19,7 @@ from mediscan.reporting.run_report import _b64, label_regime
 
 FIELDS = [
     "run_id",
+    "kind",
     "date",
     "arch",
     "img_size",
@@ -26,6 +27,7 @@ FIELDS = [
     "label_regime",
     "split_md5_val",
     "best_val_macro",
+    "val_macro_consistent",
     "best_epoch",
     "epochs",
     "test_macro",
@@ -65,9 +67,34 @@ def collect_runs(runs_root: Path) -> list[dict]:
         va = cv.get("val_auroc") or []
         cfg = m.get("config") or {}
         md5 = (m.get("split_md5") or {}).get("strict_val.csv")
+        if m.get("kind") == "ensemble":  # ансамбль: val з val_summary, без епох і власних ваг
+            members = m.get("members") or []
+            rows.append(
+                {
+                    "run_id": d.name,
+                    "kind": "ensemble",
+                    "date": m.get("run_date") or _mtime(d),
+                    "arch": "ensemble: " + " + ".join(x["arch"] for x in members),
+                    "img_size": m.get("img_size", 256),
+                    "label_policy": "н/д",
+                    "label_regime": label_regime(members[0]["run"]) if members else "unknown",
+                    "split_md5_val": md5 or "",
+                    "best_val_macro": round(float(m["val_summary"]["macro_auroc_14"]), 4),
+                    "val_macro_consistent": _consistent(d, m, runs_root),
+                    "best_epoch": "",
+                    "epochs": "",
+                    "test_macro": "",
+                    "duration": "",
+                    "weights_available": bool(members) and all(x.get("weights") for x in members),
+                    "report": (d / "report.html").exists(),
+                    "note": "члени: " + ", ".join(x["run"] for x in members),
+                }
+            )
+            continue
         rows.append(
             {
                 "run_id": d.name,
+                "kind": "single",
                 "date": m.get("run_date") or _mtime(d),
                 "arch": m.get("model_name") or (m.get("parameters") or {}).get("model"),
                 "img_size": cfg.get("img_size", 256 if "xrv" not in str(m.get("model_name")) else 224),
@@ -75,6 +102,7 @@ def collect_runs(runs_root: Path) -> list[dict]:
                 "label_regime": label_regime(d.name),
                 "split_md5_val": md5 or "",
                 "best_val_macro": round(float(max(va)), 4) if va else "",
+                "val_macro_consistent": _consistent(d, m, runs_root),
                 "best_epoch": int(np.argmax(va)) + 1 if va else "",
                 "epochs": len(va),
                 "test_macro": round(float(cv["final_test_auroc"]), 4) if cv.get("final_test_auroc") is not None else "",
@@ -85,6 +113,16 @@ def collect_runs(runs_root: Path) -> list[dict]:
             }
         )
     return rows
+
+
+def _consistent(d: Path, m: dict, runs_root: Path):
+    """macro_14_consistent: metrics.json нового рану або runs/_rescore/<ран>.json (mediscan rescore)."""
+    from mediscan.evaluation.rescore import load_rescore
+
+    v = (m.get("val_summary") or {}).get("macro_auroc_14_consistent")
+    if v is None:
+        v = (load_rescore(d.name, runs_root) or {}).get("macro_14_consistent")
+    return "" if v is None else round(float(v), 4)
 
 
 def _mtime(d: Path) -> str:
@@ -146,7 +184,22 @@ def build_leaderboard(runs_root: Path | None = None) -> dict[str, Path]:
         w.writerows(rows)
     fig = plot_leaderboard(rows, runs_root / "leaderboard.png")
     head = "".join(f"<th>{html.escape(c)}</th>" for c in FIELDS)
-    body = "".join("<tr>" + "".join(f"<td>{html.escape(str(r[c]))}</td>" for c in FIELDS) + "</tr>" for r in rows)
+
+    def _body(kind):
+        return "".join(
+            "<tr>" + "".join(f"<td>{html.escape(str(r[c]))}</td>" for c in FIELDS) + "</tr>"
+            for r in rows
+            if r["kind"] == kind
+        )
+
+    body = _body("single")
+    ens_rows = _body("ensemble")
+    ens_html = (
+        f"""<h2>Ансамблі</h2><p>Середнє сирих логітів наявних ранів (mediscan ensemble), калібрування й пороги на val.
+</p><div class="w"><table><thead><tr>{head}</tr></thead><tbody>{ens_rows}</tbody></table></div>"""
+        if ens_rows
+        else ""
+    )
     page = f"""<!doctype html><html lang="uk"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Лідерборд ранів</title>
 <style>:root{{color-scheme:light;--s:#fcfcfb;--s2:#f4f3f0;--b:#e4e3df;--t:#0b0b0b;--t2:#52514e}}
@@ -161,8 +214,8 @@ white-space:nowrap}}th{{background:var(--s2);color:var(--t2);text-align:left}}p{
 <body><main><h1>Лідерборд ранів</h1>
 <p>Не публікувати (метрики похідні від MIMIC-CXR). best_val_macro для ранів ≤ run_037 пораховано на частково
 U-Ones мітках — порівнювати лише в межах одного label_regime.</p>
-<img src="{_b64(fig)}" alt="Історія ранів"><div class="w"><table><thead><tr>{head}</tr></thead>
-<tbody>{body}</tbody></table></div></main></body></html>"""
+<img src="{_b64(fig)}" alt="Історія ранів"><h2>Одиночні рани</h2><div class="w"><table><thead><tr>{head}</tr></thead>
+<tbody>{body}</tbody></table></div>{ens_html}</main></body></html>"""
     out_html = runs_root / "leaderboard.html"
     out_html.write_text(page, encoding="utf-8")
     return {"index": index, "figure": fig, "html": out_html}

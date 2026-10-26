@@ -1,0 +1,13 @@
+# Завдання 5 (26.10b): претрейн convnext_small на CheXpert-v1.0-small (рецепт run_046), потім донавчання на MIMIC:
+#   mediscan train experiment=chexpert_pretrain_convnext_small
+#   mediscan train experiment=mimic_finetune_from_chexpert model.init_from=runs/run_NNN_convnext_small_chexpert_pre/best.pth
+# Валідація — власний val CheXpert (5% пацієнтів train.csv); test MIMIC не чіпається; ран не промоутиться в чемпіони.
+# Час (оцінка): ~191k знімків ≈ 4.3x MIMIC-train -> ~65–70 хв/епоха на RTX 5070 Laptop; 5 епох ≈ 5.5–6 год.
+defaults: [experiment/cs046_base, data/chexpert_small]
+experiment:
+  tag: chexpert_pre
+  description: convnext_small pretrain on CheXpert-v1.0-small (run_046 recipe, 5 epochs)
+train:
+  epochs: 5
+  warmup_epochs: 1                 # 1 епоха linear probing (~190k знімків — уже багато кроків)
+  patience: 2

@@ -72,6 +72,7 @@ PhysioNet: за DUA його не можна комітити, викладат�
 <div class="kpis">
   <div class="kpi"><div class="v">{{ summary.macro_14|f4 }}</div><div class="l">Val macro AUROC (14), CI {{ summary.ci_macro_14|ci }}</div></div>
   <div class="kpi"><div class="v">{{ summary.macro_12|f4 }}</div><div class="l">Core-12 (без No Finding / Support Devices), CI {{ summary.ci_macro_12|ci }}</div></div>
+  {% if summary.macro_14_consistent is not none %}<div class="kpi"><div class="v">{{ summary.macro_14_consistent|f4 }}</div><div class="l">Macro-14 consistent: val без «порожнього батька при позитивній дитині» (Lung Opacity, Enl. CM); core-12 {{ summary.macro_12_consistent|f4 }}</div></div>{% endif %}
   <div class="kpi"><div class="v">{{ summary.weighted_14|f4 }}</div><div class="l">Weighted AUROC (вага = позитиви)</div></div>
   <div class="kpi"><div class="v">{{ summary.n }}</div><div class="l">Знімків val · {{ summary.patients }} пацієнтів</div></div>
 </div>
@@ -80,10 +81,12 @@ PhysioNet: за DUA його не можна комітити, викладат�
 <dl class="meta">
   <dt>Ран</dt><dd>{{ run }}</dd>
   <dt>Архітектура</dt><dd>{{ arch }}</dd>
+  {% if members %}<dt>Члени ансамблю</dt><dd>{{ members|join(', ') }}</dd>{% endif %}
   <dt>Дата ваг</dt><dd>{{ date }}{% if duration %} · тривалість {{ duration }}{% endif %}</dd>
   <dt>Git</dt><dd>{{ git or "н/д (ран до P0-1)" }}</dd>
   <dt>GPU</dt><dd>{{ gpu or "н/д" }}</dd>
-  <dt>Чемпіон</dt><dd>{% if champion.run %}{{ champion.run }} ({{ champion.arch }}, val {{ champion.val_auroc }}){% if champion.is_this_run %} — <b>це цей ран</b>{% endif %}{% else %}немає{% endif %}</dd>
+  <dt>Чемпіон</dt><dd>{% if champion.run %}{{ champion.run }} ({{ champion.arch }}, val {{ champion.val_auroc }}){% if champion.is_this_run %} — <b>це цей ран</b>{% if champion.previous %} (попередній: {{ champion.previous }}){% endif %}{% endif %}{% else %}немає{% endif %}</dd>
+  <dt>Порівняння</dt><dd>{% if reference.paired %}з {{ reference.role_uk }} {{ reference.run }}: Δ macro <b>{{ "%+.4f"|format(reference.paired.macro_14.delta) }}</b> [{{ "%+.4f"|format(reference.paired.macro_14.ci[0]) }}, {{ "%+.4f"|format(reference.paired.macro_14.ci[1]) }}], p(Δ≤0) = {{ "%.3f"|format(reference.paired.macro_14.p_one_sided) }} (парний bootstrap по пацієнтах){% elif reference.run %}з {{ reference.role_uk }} {{ reference.run }} (без парного CI: {{ reference.error }}){% else %}немає опорного рану{% endif %}</dd>
   <dt>Пороги</dt><dd>{{ thresholds_source }}</dd>
   <dt>Передбачення</dt><dd>{{ pred_meta.eval_transform or "predictions_val.npz" }}</dd>
 </dl>
@@ -113,17 +116,27 @@ PhysioNet: за DUA його не можна комітити, викладат�
 
 <h2 id="val">4. Результати на val</h2>
 <div class="tablewrap"><table>
-<thead><tr><th>Клас</th><th>AUROC</th><th>95% CI</th><th>AUPRC</th><th>Поширеність</th><th>n=1</th><th>−1 (маска)</th><th>Поріг</th><th>Чутл.</th><th>Специф.</th><th>PPV</th><th>F1</th><th>ECE</th></tr></thead>
+<thead><tr><th>Клас</th><th>AUROC</th><th>95% CI</th><th>AUPRC</th><th>Поширеність</th><th>n=1</th><th>−1 (маска)</th><th>Поріг</th><th>Чутл.</th><th>Специф.</th><th>PPV</th><th>F1</th><th>{% if calibration %}ECE до → після*{% else %}ECE{% endif %}</th>{% if calibration %}<th>Параметри</th>{% endif %}</tr></thead>
 <tbody>
-{% for r in rows %}<tr><td>{{ r.name_uk }}</td><td class="{{ 'low' if r.auroc and r.auroc < 0.7 }}">{{ r.auroc|f4 }}</td><td>{{ r.ci|ci }}</td><td>{{ r.auprc|f3 }}</td><td>{{ r.prevalence|pct }}</td><td>{{ r.n_pos }}</td><td>{{ r.n_uncertain }}</td><td>{{ r.threshold|f3 }}</td><td>{{ r.sensitivity|f3 }}</td><td>{{ r.specificity|f3 }}</td><td>{{ r.ppv|f3 }}</td><td>{{ r.f1|f3 }}</td><td>{{ r.ece|f3 }}</td></tr>
+{% for r in rows %}<tr><td>{{ r.name_uk }}</td><td class="{{ 'low' if r.auroc and r.auroc < 0.7 }}">{{ r.auroc|f4 }}</td><td>{{ r.ci|ci }}</td><td>{{ r.auprc|f3 }}</td><td>{{ r.prevalence|pct }}</td><td>{{ r.n_pos }}</td><td>{{ r.n_uncertain }}</td><td>{{ r.threshold|f3 }}</td><td>{{ r.sensitivity|f3 }}</td><td>{{ r.specificity|f3 }}</td><td>{{ r.ppv|f3 }}</td><td>{{ r.f1|f3 }}</td>{% if calibration %}<td>{{ r.ece_before|f3 }} → {{ r.ece_after_cv|f3 }}</td><td>{{ r.calib_param }}</td>{% else %}<td>{{ r.ece|f3 }}</td>{% endif %}</tr>
 {% endfor %}</tbody></table></div>
 <p class="note">AUROC/AUPRC рахуються лише на впевнених мітках (−1 виключено). CI — bootstrap по пацієнтах (subject_id). Червоним — AUROC &lt; 0.70.</p>
+{% if calibration %}
+<h3>Калібрування ймовірностей ({{ calibration.method_uk }})</h3>
+<div class="kpis">
+  <div class="kpi"><div class="v">{{ calibration.mean.ece_before|f3 }} → {{ calibration.mean.ece_after_crossfit|f3 }}</div><div class="l">Середній ECE до → після (крос-фіт по пацієнтах val)*</div></div>
+  <div class="kpi"><div class="v">{{ calibration.mean.ece_after_insample|f3 }}</div><div class="l">ECE після, in-sample (оптимістично)</div></div>
+  <div class="kpi"><div class="v">{{ calibration.mean.nll_before|f4 }} → {{ calibration.mean.nll_after|f4 }}</div><div class="l">Середній NLL (BCE) до → після</div></div>
+</div>
+<p class="note">* Параметри підібрано на val; чесний ECE «після» — out-of-fold: параметри для половини пацієнтів підбираються на іншій половині. Перетворення монотонне, тож AUROC не змінюється; пороги й ймовірності в таблиці та в API — на відкаліброваній шкалі. Temperature: p = σ(z/T), T &gt; 1 — модель була надто впевнена. Platt: p = σ(a·z + b), b виправляє зсув.</p>
+{% endif %}
 {% for f in figs if f.id in ("F5", "F6", "F7a", "F7b", "F8", "F9", "F10", "F11", "F12", "F14", "F16") %}
 {% if f.path %}<figure><img src="{{ f.path|b64 }}" alt="{{ f.title }}"><figcaption>{{ f.id }}. {{ f.title }}{% if f.note %} — {{ f.note }}{% endif %}</figcaption></figure>
 {% else %}<p class="note">{{ f.id }}. {{ f.title }}: {{ f.note }}</p>{% endif %}
 {% endfor %}
 
 <h2 id="cam">5. Пояснюваність (F13, {{ cam_method|upper }})</h2>
+{% if cam_note %}<p class="note">{{ cam_note }}</p>{% endif %}
 {% if cam_figs %}<p class="note">Для 6 ключових класів: до 3 TP, 2 FP, 2 FN з val, вибір детермінований за ймовірністю. Шар: останній блок бекбону.</p>
 <div class="gallery">{% for c in cam_figs %}<figure><img src="{{ c.path|b64 }}" alt="Grad-CAM {{ c.class }}"><figcaption>{{ c.class|uk }}</figcaption></figure>{% endfor %}</div>
 {% else %}<p class="note">Grad-CAM не будувався (--no-cam або немає jpg_path у predictions_val.npz).</p>{% endif %}

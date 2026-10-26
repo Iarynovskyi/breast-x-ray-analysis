@@ -10,8 +10,17 @@
     mediscan serve
     mediscan inspect --dicom <id>
     mediscan promote run_039 [--force]
+    mediscan calibrate --run run_039 --method platt      # калібрування наявного рану (CPU): platt | per_class | global
+    mediscan compare run_041 run_039 [--json]            # парний bootstrap Δ AUROC (A − B) по пацієнтах
+    mediscan report --run run_041 [--vs run_039]         # звіт рану (дефолт порівняння: чемпіон / попередній чемпіон)
+    mediscan ensemble run_041 run_045 [--tag TAG]        # ансамбль без перетренування -> runs/ens_NNN_<tag>/
+    mediscan train-nlp [--encoder-run RUN] [--decoder lstm|attn] [--cache-features] [--limit 200 --epochs 1] [--promote]
+    mediscan eval-nlp --run nlp_... [--decoding greedy|beam --beam-size 3 --max-len 160] [--out f.json]
+    mediscan rescore --all                               # macro_14_consistent для наявних ранів -> runs/_rescore/
+    mediscan probe-vram experiment=densenet121_ema       # пікова VRAM кроку тренування (GPU має бути вільна)
     mediscan doctor
-    mediscan data stats
+    mediscan data stats [--cooccur]
+    mediscan data parents                                # «порожній батько при позитивній дитині» (NaN vs 0.0)
 
 Усі точки входу — під `if __name__ == "__main__"` / console script, тож DataLoader зі spawn на Windows працює.
 """
@@ -56,6 +65,37 @@ def train(
     cfg = _load_cfg(overrides)
     run_dir = run_experiment(cfg, final=final, promote=not no_promote)
     typer.echo(f"Готово: {run_dir}")
+
+
+@app.command("probe-vram")
+def probe_vram_cmd(
+    overrides: list[str] = typer.Argument(None, help="experiment=NAME і key.sub=value"),
+    steps: int = typer.Option(3),
+    batch_sizes: str = typer.Option(None, "--batch-sizes", help="Через кому, напр. 8,16 (дефолт — з конфігу)"),
+) -> None:
+    """Пікова VRAM кроку тренування (синтетичний батч). Лише коли GPU вільна від інших тренувань!"""
+    from mediscan.training.vram import probe_vram
+
+    cfg = _load_cfg(overrides)
+    sizes = [int(b) for b in batch_sizes.split(",")] if batch_sizes else [cfg.train.batch_size]
+    for bs in sizes:
+        try:
+            r = probe_vram(cfg, steps=steps, batch_size=bs)
+        except torch_oom() as e:
+            typer.echo(f"{cfg.model.arch} bs{bs}: OOM ({str(e).splitlines()[0][:80]})")
+            continue
+        eff = bs * cfg.train.accum_steps
+        typer.echo(
+            f"{r['arch']} bs{bs} @{r['img_size']}px: peak allocated {r['peak_allocated_gb']} ГБ, reserved "
+            f"{r['peak_reserved_gb']} ГБ з {r['total_gb']} ГБ; {r['sec_per_step']} с/крок; {r['params_m']}M пар.; "
+            f"ефективний батч з accum {cfg.train.accum_steps}: {eff}"
+        )
+
+
+def torch_oom():
+    import torch
+
+    return torch.cuda.OutOfMemoryError
 
 
 @app.command()
@@ -117,7 +157,7 @@ def thresholds_cmd(
     from mediscan.data.dataset import MIMICDataset
     from mediscan.data.labels import load_labels
     from mediscan.data.transforms import get_transforms
-    from mediscan.evaluation.predict import predict_loader
+    from mediscan.evaluation.predict import predict_logits
     from mediscan.evaluation.thresholds import compute_thresholds, operating_points
     from mediscan.models import registry
     from mediscan.paths import get_paths
@@ -126,18 +166,24 @@ def thresholds_cmd(
     if bool(run) == champion:
         raise typer.BadParameter("вкажи або --run, або --champion")
     paths = get_paths()
+    device = get_device()
     if champion:
-        info = registry.load_champion()
-        run_dir, arch, weights = Path(paths.root / info["run_dir"]), info["arch"], paths.root / info["weights"]
+        model, info = registry.load_champion_model(device)  # одиночна модель або ансамбль
+        run_dir, arch = Path(registry._abs(info["run_dir"])), info["arch"]
     else:
         run_dir = Path(registry.find_run_dir(run))
+        if (run_dir / "members.json").exists():
+            raise typer.BadParameter("для ансамблю пороги рахує mediscan ensemble (або --champion, якщо він чемпіон)")
         metrics = json.loads((run_dir / "metrics.json").read_text(encoding="utf-8"))
-        arch, weights = metrics["model_name"], run_dir / "best.pth"
-    device = get_device()
-    model = registry.build_model(arch, str(weights), device)
+        arch = metrics["model_name"]
+        model = registry.build_model(arch, str(run_dir / "best.pth"), device)
     df = load_labels(str(paths.split("strict_val.csv")))
     ds = MIMICDataset(df, str(paths.images_root), get_transforms(False, arch == "xrv_densenet121"))
-    probs, labels = predict_loader(model, DataLoader(ds, batch_size=32, num_workers=2), device)
+    from mediscan.evaluation.calibration import apply_calibration, load_run_calibration
+
+    logits, labels = predict_logits(model, DataLoader(ds, batch_size=32, num_workers=2), device)
+    # Пороги рахуються на ВІДКАЛІБРОВАНИХ ймовірностях рану (якщо є temperature.json), як їх бачить API
+    probs = apply_calibration(logits, load_run_calibration(run_dir))
     thr = compute_thresholds(labels, probs, list(LABELS), method=method, beta=beta)
     suffix = "" if method == "youden" else f"_{method}"
     out = run_dir / f"thresholds{suffix}.json"
@@ -258,6 +304,117 @@ def caption(
         typer.echo(f"\n{path} [{svc.nlp.decoding['method']}]\n{svc.report(x)}")
 
 
+@app.command("train-nlp")
+def train_nlp_cmd(
+    encoder_run: str = typer.Option(None, help="CV-ран енкодера (дефолт: чемпіон; ансамбль -> найкращий член)"),
+    epochs: int = typer.Option(10),
+    batch_size: int = typer.Option(32),
+    lr: float = typer.Option(3e-4),
+    patience: int = typer.Option(3, help="Early stopping по val loss (0 = вимкнено)"),
+    limit: int = typer.Option(None, help="Smoke: не більше N пар на спліт (ран -> runs/_smoke/)"),
+    cache_features: bool = typer.Option(
+        False, "--cache-features", help="Один прохід енкодера -> data/interim/nlp_features/ (train без аугментацій)"
+    ),
+    promote: bool = typer.Option(False, "--promote", help="Скопіювати результат у models/nlp/ (старе -> .bak_<дата>)"),
+    device: str = typer.Option("auto", help="auto | cuda | cpu"),
+    num_workers: int = typer.Option(2),
+    decoder: str = typer.Option("lstm", help="lstm (один вектор) | attn (Show-Attend-Tell по карті 8x8)"),
+) -> None:
+    """Тренування NLP-декодера звітів (LSTM або LSTM з увагою) на замороженому CV-енкодері. Довге — з дозволу автора."""
+    from datetime import datetime
+
+    from mediscan.paths import get_paths
+    from mediscan.training.nlp_trainer import promote_nlp, resolve_encoder, train_nlp
+
+    if promote and limit:
+        raise typer.BadParameter("--promote несумісний з --limit (smoke-ран не промоутиться)")
+    run_name, arch, weights = resolve_encoder(encoder_run)
+    paths = get_paths()
+    base = paths.runs_root / "_smoke" if limit else paths.runs_root
+    run_dir = base / (f"nlp_{datetime.now():%Y%m%d_%H%M%S}_{arch}" + ("" if decoder == "lstm" else f"_{decoder}"))
+    typer.echo(f"Енкодер: {run_name} ({arch}) -> {run_dir}")
+    out = train_nlp(
+        arch,
+        weights,
+        run_dir=run_dir,
+        epochs=epochs,
+        batch_size=batch_size,
+        lr=lr,
+        patience=patience or None,
+        limit=limit,
+        cache_features=cache_features,
+        encoder_run=run_name,
+        device=device,
+        num_workers=num_workers,
+        decoder=decoder,
+    )
+    cfg = json.loads((out / "nlp_config.json").read_text(encoding="utf-8"))
+    typer.echo(
+        f"Готово: {out}\nbest val loss {cfg['best_val_loss']:.4f} (епоха {cfg['best_epoch']}/{cfg['epochs_run']}), "
+        f"словник {cfg['vocab_size']}, пари {cfg['splits']}"
+    )
+    if promote:
+        typer.echo(f"Промоутнуто в {promote_nlp(out)}")
+    typer.echo(f"Оцінка: mediscan eval-nlp --run {out if limit else out.name}")
+
+
+@app.command("eval-nlp")
+def eval_nlp_cmd(
+    run: str = typer.Option(..., "--run", help="NLP-ран (nlp_...) або шлях до нього"),
+    split: str = typer.Option("val", help="val | test (test лише з --final)"),
+    final: bool = typer.Option(False, "--final"),
+    limit: int = typer.Option(None, help="Не більше N пар (швидка перевірка)"),
+    method: str = typer.Option("greedy", "--decoding", "--method", help="greedy | beam"),
+    beam_size: int = typer.Option(3, help="Ширина beam search"),
+    max_len: int = typer.Option(None, help="Макс. довжина звіту в токенах (дефолт 160 = p95 + запас)"),
+    out: str = typer.Option(None, help="Куди писати метрики (дефолт: <ран>/nlp_metrics[_beamK][_test].json)"),
+    examples: int = typer.Option(5, help="Скільки прикладів «референс / згенероване» показати (0 = жодного)"),
+    batch_size: int = typer.Option(32),
+    device: str = typer.Option("auto", help="auto | cuda | cpu"),
+    num_workers: int = typer.Option(2),
+) -> None:
+    """Генерація звітів (greedy) + BLEU-1..4, ROUGE-L, METEOR, клінічна узгодженість -> nlp_metrics.json."""
+    from mediscan.models.registry import find_run_dir
+    from mediscan.training.nlp_trainer import evaluate_nlp
+
+    run_dir = Path(run) if Path(run).is_dir() else Path(find_run_dir(run))
+    try:
+        res, ex = evaluate_nlp(
+            run_dir,
+            split=split,
+            final=final,
+            limit=limit,
+            method=method,
+            beam_size=beam_size,
+            max_len=max_len,
+            batch_size=batch_size,
+            num_workers=num_workers,
+            device=device,
+            n_examples=examples,
+            out_path=Path(out) if out else None,
+        )
+    except PermissionError as e:
+        typer.echo(f"Відмовлено: {e}", err=True)
+        raise typer.Exit(2) from e
+    t = res["text"]
+    meteor = "н/д" if t["meteor"] is None else f"{t['meteor']:.4f}"
+    typer.echo(
+        f"{run_dir.name} [{split}, n={res['n']}, {res['decoding']['method']}]: "
+        + " | ".join(f"BLEU-{n} {t[f'bleu_{n}']:.4f}" for n in range(1, 5))
+        + f" | ROUGE-L {t['rouge_l']:.4f} | METEOR {meteor}"
+    )
+    for key, title in (
+        ("clinical_vs_chexpert_labels", "мітки CheXpert"),
+        ("clinical_vs_reference_text", "мітки з референсного тексту"),
+    ):
+        f1 = (res.get(key) or {}).get("macro_f1")
+        if f1 is not None:
+            typer.echo(f"Клінічна узгодженість ({title}, rule-based): macro-F1 {f1:.4f}")
+    for i, (ref, hyp) in enumerate(ex, 1):  # тексти MIMIC: лише в консоль, не публікувати (DUA)
+        typer.echo(f"\n--- приклад {i}\nРЕФЕРЕНС:    {ref}\nЗГЕНЕРОВАНО: {hyp}")
+    typer.echo(f"\nМетрики -> {res['saved_to']}")
+
+
 @app.command()
 def inspect(
     dicom: str = typer.Option(..., "--dicom", help="dicom_id знімка"),
@@ -284,6 +441,100 @@ def inspect(
     if not found:
         typer.echo(f"{dicom}: немає в strict-сплітах", err=True)
         raise typer.Exit(1)
+
+
+@app.command()
+def calibrate(
+    run: str = typer.Option(..., "--run", help="Ран з predictions_val.npz (напр. run_039)"),
+    method: str = typer.Option("platt", help="platt | per_class | global"),
+) -> None:
+    """Калібрування наявного рану на val (лише CPU, без моделі): temperature.json, пороги, champion.json."""
+    from mediscan.evaluation.calibration import calibrate_run
+
+    try:
+        out = calibrate_run(run, method)
+    except (ValueError, FileNotFoundError) as e:
+        typer.echo(f"Не відкалібровано: {e}", err=True)
+        raise typer.Exit(1) from e
+    for w in out["warnings"]:
+        typer.echo(f"⚠ {w}", err=True)
+    typer.echo(
+        f"{out['run']} [{out['method']}]: ECE {out['ece_before']:.3f} -> {out['ece_after_crossfit']:.3f} "
+        f"(крос-фіт; in-sample {out['ece_after_insample']:.3f}), NLL {out['nll_before']:.4f} -> {out['nll_after']:.4f}"
+    )
+    typer.echo(
+        f"Рішення за порогами збігаються: в середньому {out['decision_agreement_mean']:.1%} "
+        f"(мін. по класу {out['decision_agreement_min']:.1%}); champion.json оновлено: {out['champion_updated']}"
+    )
+
+
+@app.command()
+def compare(
+    run_a: str = typer.Argument(..., help="Кандидат A (run_041...)"),
+    run_b: str = typer.Argument(..., help="База B (run_039...)"),
+    n_boot: int = typer.Option(2000, help="Bootstrap-ресемплів по пацієнтах"),
+    seed: int = typer.Option(42),
+    as_json: bool = typer.Option(False, "--json", help="Вивести JSON замість таблиці"),
+    out: str = typer.Option(None, help="Зберегти JSON у файл"),
+) -> None:
+    """Парний bootstrap Δ AUROC (A − B) на тих самих знімках val: macro-14, core-12, класи; p = P(Δ ≤ 0)."""
+    from mediscan.evaluation.compare import IncomparableRuns, compare_runs, format_comparison
+
+    try:
+        res = compare_runs(run_a, run_b, n_boot=n_boot, seed=seed)
+    except (IncomparableRuns, FileNotFoundError, ValueError) as e:
+        typer.echo(f"Порівняння неможливе: {e}", err=True)
+        raise typer.Exit(1) from e
+    text = json.dumps(res, ensure_ascii=False, indent=2)
+    if out:
+        Path(out).write_text(text, encoding="utf-8")
+    typer.echo(text if as_json else format_comparison(res))
+
+
+@app.command()
+def rescore(
+    runs: list[str] = typer.Argument(None, help="Рани (run_046 ens_002 ...)"),
+    run: str = typer.Option(None, "--run", help="Один ран (альтернатива позиційним)"),
+    all_runs: bool = typer.Option(False, "--all", help="Усі рани й ансамблі з predictions_val.npz (без legacy)"),
+    n_boot: int = typer.Option(1000, help="Bootstrap для CI (0 = без CI)"),
+) -> None:
+    """macro_14 і macro_14_consistent з predictions_val.npz без перетренування -> runs/_rescore/<ран>.json."""
+    from mediscan.evaluation.rescore import rescore_run
+    from mediscan.paths import get_paths
+
+    names = list(runs or []) + ([run] if run else [])
+    if all_runs:
+        root = get_paths().runs_root
+        names += sorted(d.name for d in root.iterdir() if d.is_dir() and (d / "predictions_val.npz").exists())
+    if not names:
+        raise typer.BadParameter("вкажи рани, --run або --all")
+    typer.echo(f"{'ран':<40}{'macro-14':>10}{'consistent':>12}{'Δ':>9}{'core-12':>9}{'cons-12':>9}")
+    for n in dict.fromkeys(names):
+        out, r = rescore_run(n, n_boot=n_boot)
+        typer.echo(
+            f"{r['run']:<40}{r['macro_14']:>10.4f}{r['macro_14_consistent']:>12.4f}"
+            f"{r['macro_14_consistent'] - r['macro_14']:>+9.4f}{r['macro_12']:>9.4f}{r['macro_12_consistent']:>9.4f}"
+        )
+    typer.echo(f"-> {out.parent}")
+
+
+@app.command()
+def ensemble(
+    runs: list[str] = typer.Argument(..., help="Рани-члени (≥ 2): run_041 run_045 ..."),
+    tag: str = typer.Option(None, help="Суфікс теки ens_NNN_<tag> (дефолт: номери членів)"),
+    method: str = typer.Option("platt", help="Калібрування середніх логітів: platt | per_class | global | none"),
+    n_boot: int = typer.Option(1000, help="Bootstrap-ресемплів для CI і Δ до найкращого члена"),
+) -> None:
+    """Ансамбль без перетренування (CPU): середнє сирих логітів predictions_val.npz -> runs/ens_NNN_<tag>/."""
+    from mediscan.evaluation.compare import IncomparableRuns
+    from mediscan.evaluation.ensemble import create_ensemble
+
+    try:
+        out = create_ensemble(runs, tag=tag, method=method, n_boot=n_boot)
+    except (IncomparableRuns, FileNotFoundError, ValueError) as e:
+        typer.echo(f"Ансамбль не створено: {e}", err=True)
+        raise typer.Exit(1) from e
+    typer.echo(f"Готово: {out}\nЗвіт: mediscan report --run {out.name}   Промоушн: mediscan promote {out.name}")
 
 
 @app.command()
@@ -341,6 +592,7 @@ def report(
     cam: bool = typer.Option(True, "--cam/--no-cam", help="Галерея Grad-CAM (F13)"),
     cam_method: str = typer.Option("gradcam", help="gradcam | hirescam"),
     n_boot: int = typer.Option(1000, help="Bootstrap-ресемплів для CI"),
+    vs: str = typer.Option(None, "--vs", help="З яким раном порівняти (дефолт: чемпіон / попередній чемпіон)"),
 ) -> None:
     """Звіт рану (report.md + report.html) або лідерборд усіх ранів."""
     if target == "leaderboard":
@@ -354,7 +606,7 @@ def report(
     from mediscan.reporting.run_report import build_run_report
 
     try:
-        out = build_run_report(run, final=final, cam=cam, cam_method=cam_method, n_boot=n_boot)
+        out = build_run_report(run, final=final, cam=cam, cam_method=cam_method, n_boot=n_boot, vs=vs)
     except FileNotFoundError as e:
         typer.echo(str(e), err=True)
         raise typer.Exit(1) from e
@@ -362,14 +614,39 @@ def report(
 
 
 @data_app.command("stats")
-def data_stats(out: str = typer.Option(None, help="Зберегти JSON")) -> None:
-    """Розміри сплітів, пацієнти, AP/PA, поширеність =1 і частка -1 по класах (на сирих мітках)."""
+def data_stats(
+    out: str = typer.Option(None, help="Зберегти JSON"),
+    cooccur: bool = typer.Option(False, "--cooccur", help="Матриця співпояв міток =1 і No Finding vs інші класи"),
+    split: str = typer.Option("train", help="Спліт для --cooccur: train | val | test"),
+) -> None:
+    """Розміри сплітів, пацієнти, AP/PA, поширеність =1 і частка -1 по класах (на сирих мітках). Лише читання."""
     import pandas as pd
 
-    from mediscan.constants import LABELS
+    from mediscan.constants import LABELS, UKR_LABELS
     from mediscan.paths import get_paths
 
     paths = get_paths()
+    if cooccur:
+        from mediscan.data.stats import SHORT, cooccurrence, format_cooccurrence
+
+        res = cooccurrence(pd.read_csv(paths.split(f"strict_{split}.csv")))
+        typer.echo(f"Співпояви міток = 1, {split} ({res['n']} знімків). Рядок A, стовпець B: P(B = 1 | A = 1)")
+        typer.echo(format_cooccurrence(res, "fraction"))
+        typer.echo("\nКількість знімків з A = 1 і B = 1:")
+        typer.echo(format_cooccurrence(res, "counts"))
+        typer.echo("Скорочення: " + ", ".join(f"{v} = {k}" for k, v in SHORT.items()))
+        nf = res["no_finding"]
+        frac = nf["frac_with_any_pathology"] or 0
+        typer.echo(
+            f"\nNo Finding = 1: {nf['n_no_finding']} знімків; з них з будь-якою іншою міткою = 1: "
+            f"{nf['with_any_other']}, з патологією = 1 (без Support Devices): {nf['with_any_pathology']} "
+            f"({frac:.1%}), з невизначеною (-1) патологією: {nf['with_uncertain_pathology']}"
+        )
+        for k, v in sorted(nf["by_class"].items(), key=lambda kv: -kv[1]):
+            typer.echo(f"  No Finding = 1 і {UKR_LABELS[k]:<28} = 1: {v}")
+        if out:
+            Path(out).write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+        return
     stats = {}
     for s in ("train", "val", "test"):
         df = pd.read_csv(paths.split(f"strict_{s}.csv"))
@@ -388,6 +665,24 @@ def data_stats(out: str = typer.Option(None, help="Зберегти JSON")) -> N
         typer.echo(f"{s}: {v['rows']} знімків, {v['patients']} пацієнтів, views {v['views']}")
     if out:
         Path(out).write_text(json.dumps(stats, indent=2), encoding="utf-8")
+
+
+@data_app.command("parents")
+def data_parents(out: str = typer.Option(None, help="Зберегти JSON")) -> None:
+    """«Порожній батько при позитивній дитині» (Lung Opacity, Enl. CM): скільки нулів були NaN у сирому chexpert.csv."""
+    from mediscan.data.hierarchy import analyze_parent_blanks, format_parent_table, load_raw_parents
+    from mediscan.data.labels import load_labels
+    from mediscan.paths import get_paths
+
+    paths = get_paths()
+    raw = load_raw_parents()
+    res = {s: analyze_parent_blanks(load_labels(str(paths.split(f"strict_{s}.csv"))), raw) for s in ("train", "val")}
+    typer.echo(format_parent_table(res))
+    typer.echo(
+        "=0: батько = 0 у strict_*.csv при дитині = 1; з NaN — у сирому chexpert.csv не згадано; явний 0 — «немає»."
+    )
+    if out:
+        Path(out).write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 @data_app.command("md5")

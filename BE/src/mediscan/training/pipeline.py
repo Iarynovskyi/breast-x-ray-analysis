@@ -54,6 +54,10 @@ def _write_json(path: Path, data: Any) -> None:
 def split_manifest(cfg: Config, paths: ProjectPaths) -> dict[str, Any]:
     import pandas as pd
 
+    if cfg.data.dataset == "chexpert":
+        from mediscan.data.chexpert import chexpert_manifest
+
+        return chexpert_manifest(cfg, paths)
     names = [cfg.data.train_csv, cfg.data.val_csv, cfg.data.test_csv]
     out: dict[str, Any] = {
         "split": cfg.data.split,
@@ -70,15 +74,17 @@ def split_manifest(cfg: Config, paths: ProjectPaths) -> dict[str, Any]:
 
 def run_experiment(cfg: Config, final: bool = False, promote: bool = True) -> Path:
     from mediscan.data.dataset import MIMICDataset
+    from mediscan.evaluation.calibration import apply_calibration, apply_temperature, calibrate
     from mediscan.evaluation.metrics import masked_macro_weighted_auroc
-    from mediscan.evaluation.predict import predict_loader, save_predictions
+    from mediscan.evaluation.predict import predict_logits, save_predictions
     from mediscan.evaluation.thresholds import compute_thresholds, operating_points
-    from mediscan.models.registry import git_commit_hash, maybe_promote
+    from mediscan.models.registry import git_commit_hash, maybe_promote, run_calibration_extra
     from mediscan.reporting.figures import plot_training_curves
     from mediscan.training.cv_trainer import (
         _loader,
         build_model,
         build_transforms,
+        images_root,
         load_split,
         resolved_hparams,
         train_cv,
@@ -86,6 +92,14 @@ def run_experiment(cfg: Config, final: bool = False, promote: bool = True) -> Pa
     from mediscan.utils.device import get_device
 
     paths = get_paths(cfg.paths)
+    if cfg.model.init_from:  # перевірити ДО створення теки рану
+        src = Path(cfg.model.init_from)
+        src = src if src.is_absolute() else paths.root / src
+        if not src.exists():
+            raise FileNotFoundError(
+                f"model.init_from={cfg.model.init_from}: файлу немає. Вкажи ваги претрейн-рану, напр. "
+                "model.init_from=runs/run_NNN_convnext_small_chexpert_pre/best.pth"
+            )
     smoke = bool(cfg.data.limit)
     run_dir = next_run_dir(paths.runs_root, cfg.model.arch, cfg.experiment.tag, smoke=smoke)
     setup_logging(cfg.logging.level, log_file=run_dir / "logs" / "train.log", console=cfg.logging.console)
@@ -105,9 +119,38 @@ def run_experiment(cfg: Config, final: bool = False, promote: bool = True) -> Pa
     model.load_state_dict(torch.load(run_dir / "best.pth", map_location="cpu", weights_only=True), strict=True)
     model.to(device)
     val_df = load_split(cfg, paths, "val")
-    val_ds = MIMICDataset(val_df, image_dir=str(paths.images_root), transform=build_transforms(cfg, False))
-    probs, labels = predict_loader(model, _loader(val_ds, 32, False, cfg.runtime.num_workers, 4), device)
-    save_predictions(run_dir / "predictions_val.npz", probs, labels, val_df)
+    val_ds = MIMICDataset(val_df, image_dir=images_root(cfg, paths), transform=build_transforms(cfg, False))
+    logits, labels = predict_logits(model, _loader(val_ds, 32, False, cfg.runtime.num_workers, 4), device)
+    # Калібрування на val (temperature / Platt; AUROC не змінюється); пороги — на ВІДКАЛІБРОВАНИХ ймовірностях, як в API
+    calibration = None
+    if cfg.train.temperature != "none":
+        calibration = calibrate(logits, labels, val_df["subject_id"].to_numpy(), cfg.train.temperature)
+        _write_json(run_dir / "temperature.json", calibration)
+        m = calibration["mean"]
+        log.info(
+            "Калібрування (%s): ECE %.3f -> %.3f (крос-фіт по пацієнтах), NLL %.4f -> %.4f",
+            cfg.train.temperature,
+            m["ece_before"],
+            m["ece_after_crossfit"],
+            m["nll_before"],
+            m["nll_after"],
+        )
+    probs = apply_calibration(logits, calibration)
+    save_predictions(
+        run_dir / "predictions_val.npz",
+        probs,
+        labels,
+        val_df,
+        logits=logits,
+        probs_raw=apply_temperature(logits, None) if calibration is not None else None,
+        meta={
+            "calibrated": calibration is not None,
+            "calibration_method": cfg.train.temperature,
+            "run": run_dir.name,
+            "split": "val",
+            "split_md5": manifest["md5"].get(cfg.data.val_csv),
+        },
+    )
     thresholds = compute_thresholds(labels, probs, list(LABELS), method="youden")
     _write_json(run_dir / "thresholds.json", thresholds)
     _write_json(
@@ -122,6 +165,19 @@ def run_experiment(cfg: Config, final: bool = False, promote: bool = True) -> Pa
     macro, weighted, per_class = masked_macro_weighted_auroc(labels, probs, list(LABELS))
     macro12, _, _ = masked_macro_weighted_auroc(
         labels, probs, list(LABELS), exclude=tuple(x for x in LABELS if x not in CORE_12)
+    )
+    # друга метрика: val без «порожнього батька при позитивній дитині» (основна лишається порівнянною з усіма ранами)
+    from mediscan.data.mimic import CHEXPERT_CSV
+    from mediscan.evaluation.rescore import try_consistent
+
+    cons = {}
+    if cfg.data.dataset == "mimic":
+        cons = try_consistent(labels, probs, val_df["subject_id"], val_df["study_id"], paths.raw(CHEXPERT_CSV)) or {}
+    cons_line = (
+        f"Val macro AUROC (14) consistent (без порожніх батьків): {cons['macro_14_consistent']:.4f} | "
+        f"core-12: {cons['macro_12_consistent']:.4f}\n"
+        if cons
+        else ""
     )
 
     (run_dir / "figures").mkdir(exist_ok=True)
@@ -151,8 +207,12 @@ def run_experiment(cfg: Config, final: bool = False, promote: bool = True) -> Pa
             "macro_auroc_12": macro12,
             "per_class": per_class,
             "n": len(val_df),
+            "macro_auroc_14_consistent": cons.get("macro_14_consistent"),
+            "macro_auroc_12_consistent": cons.get("macro_12_consistent"),
+            "per_class_consistent": cons.get("per_class_consistent"),
         },
         "optimal_thresholds": thresholds,
+        "calibration": None if calibration is None else {"method": calibration["method"], **calibration["mean"]},
     }
     _write_json(run_dir / "metrics.json", metrics)
 
@@ -165,7 +225,7 @@ def run_experiment(cfg: Config, final: bool = False, promote: bool = True) -> Pa
         f"{'=' * 60}\nRun: {run_dir.name} | {cfg.model.arch} | експеримент {cfg.experiment.name}\n"
         f"Тривалість: {duration}\n"
         f"Епох: {history['epochs_run']}/{cfg.train.epochs}, best epoch {history['best_epoch']}\n"
-        f"Val macro AUROC (14): {macro:.4f} | core-12: {macro12:.4f} | weighted: {weighted:.4f}\n"
+        f"Val macro AUROC (14): {macro:.4f} | core-12: {macro12:.4f} | weighted: {weighted:.4f}\n{cons_line}"
         f"Best val AUROC під час тренування: {history['best_val_auroc']:.4f}\n{test_line}"
         f"Графік: {fig}\n{'=' * 60}\n"
     )
@@ -174,6 +234,8 @@ def run_experiment(cfg: Config, final: bool = False, promote: bool = True) -> Pa
 
     if smoke:
         log.info("Smoke-ран: промоушн пропущено")
+    elif cfg.data.dataset != "mimic":
+        log.info("Претрейн на %s: val не порівнюваний з MIMIC, промоушн пропущено", cfg.data.dataset)
     elif promote:
         maybe_promote(
             str(run_dir),
@@ -182,5 +244,6 @@ def run_experiment(cfg: Config, final: bool = False, promote: bool = True) -> Pa
             test_auroc=history.get("final_test_auroc"),
             img_size=cfg.data.img_size,
             thresholds=thresholds,
+            extra=run_calibration_extra(run_dir) or None,
         )
     return run_dir

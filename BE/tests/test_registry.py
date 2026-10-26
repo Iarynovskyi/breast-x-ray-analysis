@@ -79,3 +79,22 @@ def test_max_run_number_counts_legacy_and_smoke(tmp_path):
     assert reg.max_run_number(runs) == 38
     assert reg.find_run_dir("run_037", runs).endswith("run_037")
     assert reg.find_run_dir("run_012", runs).endswith("run_012_convnext_small_t")
+
+
+def test_promote_records_previous_champion(tmp_registry):
+    a, b = _run(tmp_registry, "run_a"), _run(tmp_registry, "run_b", b"other")
+    first = reg.promote_to_champion(str(a), "convnext_small", 0.79)
+    assert first["previous_champion"] is None
+    second = reg.promote_to_champion(str(b), "convnext_small", 0.80)
+    prev = second["previous_champion"]
+    assert prev["run"] == "run_a" and prev["val_auroc"] == 0.79 and prev["run_dir"].endswith("run_a")
+    # повторний промоушн того самого рану зберігає попередника
+    again = reg.promote_to_champion(str(b), "convnext_small", 0.80)
+    assert again["previous_champion"]["run"] == "run_a"
+
+
+def test_update_champion_removes_legacy_keys(tmp_registry):
+    reg.promote_to_champion(str(_run(tmp_registry, "run_a")), "convnext_small", 0.79)
+    reg.update_champion(temperature={"Edema": 2.0}, temperature_method="per_class")
+    info = reg.update_champion(remove=("temperature", "temperature_method"), calibration={"method": "platt"})
+    assert "temperature" not in info and info["calibration"]["method"] == "platt"

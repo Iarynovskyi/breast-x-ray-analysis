@@ -100,3 +100,15 @@ def test_defaults_cycle_detected(tmp_path: Path):
 def test_every_model_config_loads(arch, be_root: Path):
     cfg = load_experiment(be_root / "configs" / "experiment" / "smoke.yaml", [f"model.arch={arch}"])
     assert cfg.model.arch == arch
+
+
+def test_ema_experiment():
+    cfg = load_experiment("convnext_small_ema")
+    h = resolved_hparams(cfg)
+    assert cfg.model.arch == "convnext_small" and cfg.model.drop_path_rate == 0.3
+    assert cfg.train.epochs == 10 and cfg.train.ema and cfg.train.ema_decay == 0.999
+    assert cfg.train.temperature == "per_class"
+    assert h["scheduler"] == "CosineAnnealingLR(T_max=8, eta_min=1e-05)" and h["drop_path_rate"] == 0.3
+    # baseline не змінився, окрім калібрування після тренування
+    base = load_experiment("convnext_small_baseline")
+    assert base.train.ema is False and base.train.epochs == 14

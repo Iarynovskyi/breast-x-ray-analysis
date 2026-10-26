@@ -110,3 +110,15 @@ def test_real_champion_on_cpu(be_root):
     data = cv2.imencode(".jpg", img)[1].tobytes()
     a, b = svc.analyze(data), svc.analyze(data)
     assert a == b and isinstance(a["global_report"], str) and len(a["predictions"]) == 14
+
+
+def test_service_applies_champion_temperature(jpeg):
+    torch.manual_seed(0)
+    model = MIMICModel("resnet18", pretrained=False)
+    t = np.linspace(0.5, 3.0, 14)
+    svc = MediScanService(model, "resnet18", {k: 0.5 for k in LABELS}, torch.device("cpu"), temperature=t)
+    x = svc.preprocess(jpeg)
+    with torch.no_grad():
+        logits = model.eval()(x)[0].numpy()
+    assert np.allclose(svc.probabilities(x)[0], 1 / (1 + np.exp(-logits / t)), atol=1e-6)
+    assert svc.health()["calibrated"] is True

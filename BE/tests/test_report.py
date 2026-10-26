@@ -61,6 +61,9 @@ def test_full_report_for_new_run(project: Path):
         assert f"{fid}." in html_text, fid
     assert html_text.count(";base64,") >= 15  # self-contained
     assert "Не публікувати" in html_text and "FINAL: test" not in html_text
+    # temperature scaling (train.temperature=per_class успадковано з asl_default): ECE до -> після у звіті
+    assert "ECE до → після" in html_text and "Калібрування ймовірностей" in html_text
+    assert preds["meta"]["calibrated"] is True and "probs_raw" in preds
     assert any((run_dir / "figures" / "gradcam").glob("F13_*.png"))
     md = res["md"].read_text(encoding="utf-8")
     assert "## 6. Автоматичні висновки" in md and "figures/F06_roc.png" in md
@@ -123,3 +126,88 @@ def test_gradcam_selection_is_deterministic():
     assert all(y[j, i] == 0 and p[j, i] >= 0.5 for j in a["FP"])
     assert all(y[j, i] == 1 and p[j, i] < 0.5 for j in a["FN"])
     assert p[a["TP"][0], i] >= p[a["TP"][-1], i]
+
+
+def test_report_compares_champion_with_previous_champion(project: Path):
+    """Ран-чемпіон порівнюється з previous_champion (парний bootstrap), а не сам із собою; --vs перекриває."""
+    from mediscan.evaluation.predict import load_predictions, save_predictions
+    from mediscan.reporting.run_report import build_run_report
+
+    run_dir = _train(project)
+    prev = project / "runs" / "run_030_prev"
+    shutil.copytree(run_dir, prev)
+    pr = load_predictions(prev / "predictions_val.npz")
+    noisy = np.clip(pr["probs"] + np.random.default_rng(5).normal(0, 0.3, pr["probs"].shape), 0, 1)
+    ids = {k: pr[k] for k in ("dicom_id", "subject_id", "study_id", "ViewPosition", "jpg_path")}
+    import pandas as pd
+
+    save_predictions(prev / "predictions_val.npz", noisy, pr["labels"], pd.DataFrame(ids), meta=pr["meta"])
+    reg.promote_to_champion(str(prev), "resnet18", 0.5)
+    reg.promote_to_champion(str(run_dir), "resnet18", 0.6)  # previous_champion = run_030_prev
+
+    res = build_run_report(run_dir.name, cam=False, n_boot=30)
+    data = json.loads(res["data"].read_text(encoding="utf-8"))
+    assert data["reference"]["run"] == "run_030_prev" and data["reference"]["role"] == "previous_champion"
+    assert "paired" in data["reference"]
+    text = res["html"].read_text(encoding="utf-8")
+    assert "попереднього чемпіона" in text and "парний bootstrap" in text
+    assert not any("сам із собою" in c for c in data["conclusions"])
+
+    res = build_run_report(run_dir.name, cam=False, n_boot=30, vs="run_030")
+    data = json.loads(res["data"].read_text(encoding="utf-8"))
+    assert data["reference"]["role"] == "vs"
+
+
+def test_calibration_conclusions_rules():
+    from mediscan.reporting.run_report import calibration_conclusions
+
+    ece_bad = {k: 0.2 for k in LABELS}
+    # некалібрований ран -> рекомендація калібрувати (Platt)
+    out = calibration_conclusions(None, ece_bad, "run_x")
+    assert "--method platt" in out[0]
+    mean = {
+        "ece_before": 0.25,
+        "ece_after_crossfit": 0.15,
+        "ece_after_insample": 0.14,
+        "nll_before": 1,
+        "nll_after": 0.9,
+    }
+    temps = {k: 1.0 for k in LABELS} | {"Lung Opacity": 20.0}
+    calib = {"method": "per_class", "temperature": temps, "mean": mean, "ece_after_crossfit": ece_bad}
+    out = " ".join(calibration_conclusions(calib, ece_bad, "run_x"))
+    assert "Рекомендовано temperature scaling" not in out
+    assert "рекомендовано Platt" in out and "Lung Opacity: T = 20.00" in out
+    ok = {k: 0.05 for k in LABELS}
+    platt = {"method": "platt", "params": {"a": {}, "b": {}}, "mean": mean, "ece_after_crossfit": ok}
+    out = " ".join(calibration_conclusions(platt, ece_bad, "run_x"))
+    assert "Platt scaling" in out and "ECE ≤ 0.10 у всіх класах" in out and "рекомендовано" not in out
+
+
+def test_report_for_ensemble(project: Path):
+    """mediscan report --run ens_NNN: F1–F4 пропущено з поясненням, Grad-CAM по першому члену, промоушн."""
+    from mediscan.evaluation.ensemble import create_ensemble
+    from mediscan.evaluation.predict import load_predictions, save_predictions
+    from mediscan.reporting.leaderboard import build_leaderboard
+    from mediscan.reporting.run_report import build_run_report
+
+    run_dir = _train(project)
+    other = project / "runs" / "run_040_copy"
+    shutil.copytree(run_dir, other)
+    pr = load_predictions(other / "predictions_val.npz")
+    z = pr["logits"] + np.random.default_rng(3).normal(0, 0.5, pr["logits"].shape)
+    import pandas as pd
+
+    ids = pd.DataFrame({k: pr[k] for k in ("dicom_id", "subject_id", "study_id", "ViewPosition", "jpg_path")})
+    save_predictions(other / "predictions_val.npz", 1 / (1 + np.exp(-z)), pr["labels"], ids, meta=pr["meta"], logits=z)
+    ens = create_ensemble([run_dir.name, "run_040"], tag="rep", n_boot=20)
+
+    res = build_run_report(ens.name, cam=True, n_boot=20)
+    text = res["html"].read_text(encoding="utf-8")
+    assert "Ансамбль не тренується" in text and "по першому члену ансамблю" in text
+    assert any((ens / "figures" / "gradcam").glob("F13_*.png"))
+    data = json.loads(res["data"].read_text(encoding="utf-8"))
+    assert data["kind"] == "ensemble" and data["members"] == [run_dir.name, "run_040_copy"]
+    assert data["regime"] == "restored"
+    with open(build_leaderboard()["index"], encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert any(r["kind"] == "ensemble" and r["run_id"] == ens.name for r in rows)

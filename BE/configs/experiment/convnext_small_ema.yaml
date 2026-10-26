@@ -1,0 +1,19 @@
+# Як convnext_small_baseline (run_039), але: EMA ваг, 10 епох, drop_path 0.3.
+# Мотивація: run_039 після епохи 8 перенавчався (val loss росте) — EMA згладжує ваги, коротший косинус
+# і сильніший stochastic depth зменшують перенавчання. Вибір best epoch і best.pth — по EMA-моделі.
+# Після тренування: temperature scaling (per_class) на val -> temperature.json, пороги на відкаліброваній шкалі.
+defaults: [data/strict_v2, model/convnext_small, train/asl_default]
+experiment:
+  tag: ema
+  description: convnext_small + EMA 0.999, 10 епох, drop_path 0.3, temperature scaling
+model:
+  drop_path_rate: 0.3
+train:
+  epochs: 10
+  batch_size: 16
+  lr: 1.0e-4
+  ema: true
+  ema_decay: 0.999                # ~690 кроків оптимізатора на епоху (bs16 x accum4) -> горизонт ~1.4 епохи
+  ema_warmup: false               # warmup timm (1-(1+t)^-2/3) дійшов би до 0.999 лише на ~31k кроках (тут ~6.9k);
+                                  # без нього вплив випадкової голови до епохи 8: 0.999^5500 ≈ 0.004
+  temperature: per_class

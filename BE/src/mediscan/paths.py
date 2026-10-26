@@ -42,6 +42,7 @@ class ProjectPaths:
     runs_root: Path
     models_root: Path
     logs_root: Path
+    chexpert_root: Path | None = None
 
     def image_path(self, jpg_path: str) -> Path:
         """Абсолютний шлях до знімка з відносного `jpg_path` у CSV."""
@@ -82,4 +83,5 @@ def get_paths(cfg: PathsConfig | None = None, root: Path | None = None) -> Proje
         runs_root=_resolve(root, cfg.runs_root, "RUNS_ROOT"),
         models_root=_resolve(root, cfg.models_root, "MODELS_ROOT"),
         logs_root=_resolve(root, cfg.logs_root, "LOGS_ROOT"),
+        chexpert_root=_resolve(root, cfg.chexpert_root, "CHEXPERT_ROOT"),
     )

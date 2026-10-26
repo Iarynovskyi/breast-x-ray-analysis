@@ -200,9 +200,21 @@ class Doctor:
         champ = self.paths.models_root / "champion.json"
         if champ.exists():
             c = json.loads(champ.read_text(encoding="utf-8"))
-            name = Path(c["weights"]).name
-            ok = c["arch"] in (out.get(name) or {}).get("matches", [])
-            out["_champion"] = {"arch": c["arch"], "weights": c["weights"], "arch_matches_weights": ok}
+            if c.get("kind") == "ensemble":  # ансамбль: кожен член має відповідати своїй архітектурі
+                res = {}
+                for m in c["members"]:
+                    try:
+                        sd = torch.load(self.paths.root / m["weights"], map_location="cpu", weights_only=True)
+                        t = templates.get(m["arch"]) or MIMICModel(model_name=m["arch"], pretrained=False).state_dict()
+                        res[m["run"]] = set(sd) == set(t) and all(t[k].shape == sd[k].shape for k in t)
+                    except Exception as e:
+                        res[m["run"]] = f"LOAD FAIL {type(e).__name__}"
+                ok = all(v is True for v in res.values())
+                out["_champion"] = {"kind": "ensemble", "members": res, "arch_matches_weights": ok}
+            else:
+                name = Path(c["weights"]).name
+                ok = c["arch"] in (out.get(name) or {}).get("matches", [])
+                out["_champion"] = {"arch": c["arch"], "weights": c["weights"], "arch_matches_weights": ok}
             if not ok:
                 out["_failed"] = True
         return out

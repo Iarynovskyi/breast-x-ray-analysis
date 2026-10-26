@@ -51,10 +51,12 @@ def evaluate_detailed(
     paths = get_paths()
     device = get_device()
     champ = None
+    weights_path_is_champion = weights_path is None  # ваги чемпіона -> застосовуємо його температуру
     if model_name is None or weights_path is None:
         champ = load_champion()
         model_name = model_name or champ["arch"]
-        weights_path = weights_path or str(paths.root / champ["weights"])
+        if champ.get("kind") != "ensemble":
+            weights_path = weights_path or str(paths.root / champ["weights"])
 
     if thresholds_path:
         thresholds = json.loads(Path(thresholds_path).read_text(encoding="utf-8"))
@@ -76,16 +78,26 @@ def evaluate_detailed(
         shuffle=False,
         num_workers=num_workers,
     )
-    model = MIMICModel(model_name=model_name, num_classes=len(LABELS), pretrained=False)
-    model.load_state_dict(torch.load(weights_path, map_location="cpu", weights_only=True), strict=True)
-    model.to(device).eval()
+    if weights_path is None:  # чемпіон-ансамбль: середнє логітів членів
+        from mediscan.models.registry import load_champion_model
+
+        model, _ = load_champion_model(device)
+    else:
+        model = MIMICModel(model_name=model_name, num_classes=len(LABELS), pretrained=False)
+        model.load_state_dict(torch.load(weights_path, map_location="cpu", weights_only=True), strict=True)
+        model.to(device).eval()
 
     ys, ps = [], []
     with torch.no_grad():
         for images, labels in loader:
-            ps.append(torch.sigmoid(model(images.to(device))).float().cpu().numpy())
+            ps.append(model(images.to(device)).float().cpu().numpy())  # логіти; калібрування нижче
             ys.append(labels.numpy())
-    y_all, p_all = np.vstack(ys), np.vstack(ps)
+    from mediscan.evaluation.calibration import apply_calibration
+    from mediscan.models.registry import champion_calibration
+
+    # Пороги чемпіона — на відкаліброваній шкалі, тож і ймовірності калібруємо тією ж T (AUROC не змінюється)
+    calibration = champion_calibration(champ) if champ is not None and weights_path_is_champion else None
+    y_all, p_all = np.vstack(ys), apply_calibration(np.vstack(ps), calibration)
 
     names = list(LABELS)
     macro, weighted, per_class = masked_macro_weighted_auroc(y_all, p_all, names)
@@ -170,6 +182,7 @@ def evaluate_detailed(
         "split": split,
         "n_images": len(df),
         "thresholds_source": thr_src,
+        "calibration_applied": None if calibration is None else calibration["method"],
         "summary": summary,
         "per_class": rows,
     }

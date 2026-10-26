@@ -30,4 +30,8 @@ class HealthDTO(BaseModel):
     nlp_loaded: bool
     nlp_decoding: str | None
     cam_method: str
+    calibrated: bool = False
+    calibration_method: str | None = None
+    kind: str = "single"  # single | ensemble
+    members: list[str] | None = None  # рани-члени ансамблю
     version: str

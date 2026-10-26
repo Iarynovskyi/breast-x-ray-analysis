@@ -1,0 +1,8 @@
+# Завдання 1 (26.10b): у TRAIN батькові ставиться 1, якщо він NaN у сирих даних, а дитина = 1
+# (ієрархія CheXpert: дитина => батько). Явні 0.0 і -1 не чіпаються.
+defaults: [experiment/cs046_base]
+experiment:
+  tag: parent_propagate
+  description: run_046 recipe + data.parent_blank_policy=propagate
+data:
+  parent_blank_policy: propagate

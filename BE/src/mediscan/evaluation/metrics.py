@@ -45,6 +45,59 @@ def masked_macro_weighted_auroc(all_labels, all_preds, label_names, exclude=()):
     return macro, weighted, per_class
 
 
+def patient_bootstrap_indices(groups, n_boot: int, seed: int = 42):
+    """Генератор індексів знімків для bootstrap з ресемплінгом ПАЦІЄНТІВ (знімки пацієнта йдуть разом).
+
+    Повертає (n_patients, iterator). Для парного порівняння двох моделей ті самі індекси
+    застосовуються до обох (див. paired_bootstrap_delta).
+    """
+    rng = np.random.default_rng(seed)
+    uniq, inv = np.unique(np.asarray(groups), return_inverse=True)
+    order = np.argsort(inv, kind="stable")
+    counts = np.bincount(inv)
+    starts = np.concatenate([[0], np.cumsum(counts)[:-1]])
+    n_pat = len(uniq)
+
+    def _it():
+        for _ in range(n_boot):
+            pats = rng.integers(0, n_pat, n_pat)
+            yield np.concatenate([order[starts[p] : starts[p] + counts[p]] for p in pats])
+
+    return n_pat, _it()
+
+
+def fast_auroc(y_true, y_score) -> float:
+    """AUROC через ранги (Манн-Уітні, нічиї — середній ранг): те саме, що roc_auc_score, але в ~10× швидше.
+
+    Використовується в bootstrap-циклах; тест перевіряє збіг із sklearn.
+    """
+    from scipy.stats import rankdata
+
+    y = np.asarray(y_true) == 1
+    n_pos = int(y.sum())
+    n_neg = y.size - n_pos
+    r = rankdata(y_score)
+    return float((r[y].sum() - n_pos * (n_pos + 1) / 2) / (n_pos * n_neg))
+
+
+def _per_class_auroc_row(Y, P) -> np.ndarray:
+    """AUROC по класах на (ре)вибірці з маскою -1; nan, якщо в класі лише одне значення мітки."""
+    out = np.full(Y.shape[1], np.nan)
+    for c in range(Y.shape[1]):
+        m = Y[:, c] != -1
+        yt = Y[m, c]
+        if yt.size and 0 < yt.sum() < yt.size:
+            out[c] = fast_auroc(yt, P[m, c])
+    return out
+
+
+def _ci(x, alpha=0.05):
+    x = np.asarray(x, dtype=float)
+    x = x[~np.isnan(x)]
+    q = [100 * alpha / 2, 100 * (1 - alpha / 2)]
+    return (float(np.percentile(x, q[0])), float(np.percentile(x, q[1]))) if x.size else (None, None)
+
+
 def bootstrap_auroc_ci(all_labels, all_preds, label_names, groups, n_boot=1000, seed=42, alpha=0.05, exclude_sets=None):
     """
     95% bootstrap CI з ресемплінгом ПАЦІЄНТІВ (groups = subject_id), а не знімків:
@@ -52,31 +105,17 @@ def bootstrap_auroc_ci(all_labels, all_preds, label_names, groups, n_boot=1000, 
     Повертає {'per_class': {name: (lo, hi)}, 'macro': (lo, hi), 'weighted': (lo, hi),
               'macro_<key>': (lo, hi) для кожного exclude_sets[key]}.
     """
-    rng = np.random.default_rng(seed)
     exclude_sets = exclude_sets or {}
-    uniq, inv = np.unique(np.asarray(groups), return_inverse=True)
-    order = np.argsort(inv, kind="stable")
-    counts = np.bincount(inv)
-    starts = np.concatenate([[0], np.cumsum(counts)[:-1]])
-    n_pat, n_cls = len(uniq), len(label_names)
-
+    n_cls = len(label_names)
+    n_pat, it = patient_bootstrap_indices(groups, n_boot, seed)
     per_class_samples = np.full((n_boot, n_cls), np.nan)
-    for b in range(n_boot):
-        pats = rng.integers(0, n_pat, n_pat)
-        idx = np.concatenate([order[starts[p] : starts[p] + counts[p]] for p in pats])
-        Y, P = all_labels[idx], all_preds[idx]
-        for c in range(n_cls):
-            m = Y[:, c] != -1
-            yt = Y[m, c]
-            if yt.size and 0 < yt.sum() < yt.size:
-                per_class_samples[b, c] = roc_auc_score(yt, P[m, c])
+    for b, idx in enumerate(it):
+        per_class_samples[b] = _per_class_auroc_row(all_labels[idx], all_preds[idx])
 
     pos = np.array([float((all_labels[:, c] == 1).sum()) for c in range(n_cls)])
-    q = [100 * alpha / 2, 100 * (1 - alpha / 2)]
 
     def ci(x):
-        x = x[~np.isnan(x)]
-        return (float(np.percentile(x, q[0])), float(np.percentile(x, q[1]))) if x.size else (None, None)
+        return _ci(x, alpha)
 
     out = {
         "per_class": {name: ci(per_class_samples[:, c]) for c, name in enumerate(label_names)},
@@ -90,6 +129,55 @@ def bootstrap_auroc_ci(all_labels, all_preds, label_names, groups, n_boot=1000, 
     for key, excl in exclude_sets.items():
         keep = [c for c, n in enumerate(label_names) if n not in excl]
         out[f"macro_{key}"] = ci(np.nanmean(per_class_samples[:, keep], axis=1))
+    return out
+
+
+def paired_bootstrap_delta(
+    all_labels, preds_a, preds_b, label_names, groups, n_boot=2000, seed=42, alpha=0.05, exclude_sets=None
+) -> dict:
+    """Парний bootstrap Δ = AUROC(A) − AUROC(B) на ТИХ САМИХ знімках (ті самі індекси пацієнтів для обох).
+
+    Повертає точкові Δ (на всій вибірці), 95% CI і одностороннє p = частка ресемплів з Δ ≤ 0
+    (H1: A краща за B) для macro-14, кожного exclude_sets[key] (напр. core-12) і кожного класу.
+    """
+    exclude_sets = exclude_sets or {}
+    names = list(label_names)
+    n_cls = len(names)
+    n_pat, it = patient_bootstrap_indices(groups, n_boot, seed)
+    da = np.full((n_boot, n_cls), np.nan)
+    db = np.full((n_boot, n_cls), np.nan)
+    for b, idx in enumerate(it):
+        Y = all_labels[idx]
+        da[b] = _per_class_auroc_row(Y, preds_a[idx])
+        db[b] = _per_class_auroc_row(Y, preds_b[idx])
+    d = da - db  # nan в однакових місцях: мітки спільні
+
+    def block(point_a, point_b, samples):
+        s = samples[~np.isnan(samples)]
+        return {
+            "a": point_a,
+            "b": point_b,
+            "delta": None if point_a is None or point_b is None else float(point_a - point_b),
+            "ci": _ci(s, alpha),
+            "p_one_sided": float(np.mean(s <= 0)) if s.size else None,
+        }
+
+    ma, _, pa = masked_macro_weighted_auroc(all_labels, preds_a, names)
+    mb, _, pb = masked_macro_weighted_auroc(all_labels, preds_b, names)
+    out = {
+        "n_boot": n_boot,
+        "n_patients": int(n_pat),
+        "n_images": len(all_labels),
+        "alpha": alpha,
+        "seed": seed,
+        "macro_14": block(ma, mb, np.nanmean(d, axis=1)),
+        "per_class": {n: block(pa[n], pb[n], d[:, c]) for c, n in enumerate(names)},
+    }
+    for key, excl in exclude_sets.items():
+        keep = [c for c, n in enumerate(names) if n not in excl]
+        xa, _, _ = masked_macro_weighted_auroc(all_labels, preds_a, names, exclude=tuple(excl))
+        xb, _, _ = masked_macro_weighted_auroc(all_labels, preds_b, names, exclude=tuple(excl))
+        out[f"macro_{key}"] = block(xa, xb, np.nanmean(d[:, keep], axis=1))
     return out
 
 

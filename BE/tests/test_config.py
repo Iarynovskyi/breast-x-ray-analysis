@@ -129,3 +129,11 @@ def test_float_fields_accept_ints_but_not_strings():
     assert isinstance(cfg.train.lr, float)
     with pytest.raises(ConfigError):
         config_from_dict({"train": {"lr": "fast"}})
+
+
+def test_train_ema_and_temperature_validation():
+    assert config_from_dict({"train": {"ema": True, "temperature": "global"}}).train.ema is True
+    with pytest.raises(ConfigError):
+        config_from_dict({"train": {"temperature": "isotonic"}})
+    with pytest.raises(ConfigError):
+        config_from_dict({"train": {"ema_decay": 1.5}})

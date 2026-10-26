@@ -41,10 +41,18 @@ class AsymmetricLossOptimized(nn.Module):
 AsymmetricLoss = AsymmetricLossOptimized
 
 
-def masked_mean_loss(criterion, logits, labels):
-    """-1 -> маска 0; ціль для -1 = 0 (не впливає, бо маскується). Середнє по впевнених мітках."""
+def masked_mean_loss(criterion, logits, labels, soft_range=(0.55, 0.85)):
+    """-1 -> маска 0; ціль для -1 = 0 (не впливає, бо маскується). Середнє по впевнених мітках.
+
+    -2 (SOFT_TARGET, лише train з uncertain_policy soft/per_class) -> НЕ маскується, ціль ~ U(soft_range)
+    заново на кожному кроці. ASL коректна для дробових цілей: y·log(p) + (1−y)·log(1−p+clip) з γ, інтерпольованим по y.
+    """
     mask = (labels != -1).float()
     clean = torch.where(labels == -1, torch.zeros_like(labels), labels)
+    soft = labels == -2
+    if soft.any():
+        lo, hi = float(soft_range[0]), float(soft_range[1])
+        clean = torch.where(soft, torch.empty_like(labels).uniform_(lo, hi), clean)
     loss = criterion(logits, clean)
     return (loss * mask).sum() / mask.sum().clamp(min=1)
 

@@ -230,20 +230,40 @@ def f7_vs_prevalence(y, p, out: Path) -> Path:
     return S.save(fig, out)
 
 
-def f8_reliability(y, p, out: Path, n_bins: int = 10) -> Path:
+def f8_reliability(y, p, out: Path, n_bins: int = 10, p_raw=None) -> Path:
+    """Reliability diagram. З p_raw — дві криві: до (помаранчева) і після калібрування (синя)."""
     fig, axes = _grid()
     for i, name in enumerate(LABELS):
         ax = axes[i]
         yt, yp = _mask(y, p, i)
+        ax.plot([0, 1], [0, 1], color=S.MUTED, linestyle="--", linewidth=0.8)
+        ece_after = expected_calibration_error(yt, yp, n_bins)
+        title = f"{UKR_LABELS[name]}\nECE {ece_after:.3f}"
+        if p_raw is not None:
+            _, yr = _mask(y, p_raw, i)
+            conf, acc, cnt = calibration_bins(yt, yr, n_bins)
+            m = cnt > 0
+            ax.plot(conf[m], acc[m], color=S.SERIES_2, marker="o", markersize=3, linewidth=1.2, label="до")
+            title = f"{UKR_LABELS[name]}\nECE {expected_calibration_error(yt, yr, n_bins):.3f} -> {ece_after:.3f}"
         conf, acc, cnt = calibration_bins(yt, yp, n_bins)
         m = cnt > 0
-        ax.plot([0, 1], [0, 1], color=S.MUTED, linestyle="--", linewidth=0.8)
-        ax.plot(conf[m], acc[m], color=S.SERIES_1, marker="o", markersize=3, linewidth=1.4)
-        ax.set_title(f"{UKR_LABELS[name]}\nECE {expected_calibration_error(yt, yp, n_bins):.3f}", fontsize=8)
+        ax.plot(
+            conf[m],
+            acc[m],
+            color=S.SERIES_1,
+            marker="o",
+            markersize=3,
+            linewidth=1.4,
+            label="після" if p_raw is not None else None,
+        )
+        if p_raw is not None and i == 0:
+            ax.legend(fontsize=7)
+        ax.set_title(title, fontsize=8)
         ax.set_xlim(0, 1)
         ax.set_ylim(0, 1)
         ax.tick_params(labelsize=7)
-    fig.suptitle("F8. Калібрування на val (діагональ = ідеальне)", fontweight="bold")
+    suffix = "; до/після калібрування (ECE in-sample)" if p_raw is not None else ""
+    fig.suptitle("F8. Калібрування на val (діагональ = ідеальне)" + suffix, fontweight="bold")
     fig.supxlabel("Середня передбачена ймовірність у кошику")
     fig.supylabel("Частка позитивів")
     return S.save(fig, out)
@@ -411,7 +431,10 @@ def f15_data(stats: dict, out: Path) -> Path:
     return S.save(fig, out)
 
 
-def f16_delta(per_class: dict, champion: dict, out: Path, champion_name: str) -> Path:
+def f16_delta(
+    per_class: dict, champion: dict, out: Path, champion_name: str, ci: dict | None = None, role: str = "чемпіона"
+) -> Path:
+    """Δ AUROC по класах до опорного рану; ci = {клас: (lo, hi)} парного bootstrap -> вуса."""
     deltas = [(per_class[k] or 0) - (champion.get(k) or 0) for k in LABELS]
     order = np.argsort(deltas)
     fig, ax = plt.subplots(figsize=(7.5, 5.2))
@@ -420,12 +443,20 @@ def f16_delta(per_class: dict, champion: dict, out: Path, champion_name: str) ->
     ax.barh(range(len(order)), vals, color=[S.CMAP_DIV(norm(v)) for v in vals], height=0.62)
     ax.axvline(0, color=S.TEXT_SECONDARY, linewidth=1)
     ax.set_yticks(range(len(order)), [UKR_LABELS[LABELS[i]] for i in order])
-    for i, v in enumerate(vals):
-        ax.text(v, i, f" {v:+.3f} ", va="center", ha="left" if v >= 0 else "right", fontsize=7, color=S.TEXT_PRIMARY)
     m = max(abs(v) for v in vals) if vals else 0
-    ax.set_xlim(-max(m, 0.005) * 1.4, max(m, 0.005) * 1.4)
-    ax.set_xlabel(f"Δ AUROC (цей ран − чемпіон {champion_name})")
-    ax.set_title("F16. Різниця з чемпіоном по класах (val)")
+    if ci:
+        for i, k in enumerate(order):
+            lo, hi = ci.get(LABELS[k]) or (None, None)
+            if lo is not None:
+                ax.plot([lo, hi], [i, i], color=S.TEXT_PRIMARY, linewidth=1.2, solid_capstyle="round")
+                m = max(m, abs(lo), abs(hi))
+    for i, v in enumerate(vals):
+        ax.text(
+            v, i + 0.32, f" {v:+.3f} ", va="center", ha="left" if v >= 0 else "right", fontsize=7, color=S.TEXT_PRIMARY
+        )
+    ax.set_xlim(-max(m, 0.005) * 1.3, max(m, 0.005) * 1.3)
+    ax.set_xlabel(f"Δ AUROC (цей ран − {champion_name})" + (", вуса — 95% CI парного bootstrap" if ci else ""))
+    ax.set_title(f"F16. Різниця з {role} по класах (val)")
     return S.save(fig, out)
 
 

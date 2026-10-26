@@ -1,0 +1,9 @@
+# Завдання 1 (26.10b): «порожній батько при позитивній дитині» в TRAIN маскується (-1), якщо в сирому
+# chexpert.csv батько NaN (не згадано). Lung Opacity: ~14.8k клітинок, Enl. Cardiomediastinum: ~10.5k.
+# Оцінка: основна macro_14 як завжди + macro_14_consistent (val без тих самих клітинок).
+defaults: [experiment/cs046_base]
+experiment:
+  tag: parent_ignore
+  description: run_046 recipe + data.parent_blank_policy=ignore
+data:
+  parent_blank_policy: ignore
