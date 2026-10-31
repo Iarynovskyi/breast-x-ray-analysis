@@ -20,10 +20,12 @@ ID_COLUMNS = ("dicom_id", "subject_id", "study_id", "ViewPosition", "jpg_path")
 
 @torch.no_grad()
 def predict_loader(model, loader, device) -> tuple[np.ndarray, np.ndarray]:
+    from mediscan.data.preprocess import to_device
+
     model.eval()
     probs, labels = [], []
-    for images, y in loader:
-        probs.append(torch.sigmoid(model(images.to(device))).float().cpu().numpy())
+    for images, y in loader:  # images: тензор або список тензорів (ансамбль з різним препроцесингом)
+        probs.append(torch.sigmoid(model(to_device(images, device))).float().cpu().numpy())
         labels.append(y.numpy())
     return np.vstack(probs), np.vstack(labels)
 
@@ -31,10 +33,12 @@ def predict_loader(model, loader, device) -> tuple[np.ndarray, np.ndarray]:
 @torch.no_grad()
 def predict_logits(model, loader, device) -> tuple[np.ndarray, np.ndarray]:
     """Як predict_loader, але сирі логіти (для калібрування й ансамблів)."""
+    from mediscan.data.preprocess import to_device
+
     model.eval()
     logits, labels = [], []
     for images, y in loader:
-        logits.append(model(images.to(device)).float().cpu().numpy())
+        logits.append(model(to_device(images, device)).float().cpu().numpy())
         labels.append(y.numpy())
     return np.vstack(logits), np.vstack(labels)
 
@@ -58,10 +62,14 @@ def save_predictions(
         for col in ID_COLUMNS:
             if col in df.columns:
                 # явні numpy-типи: pandas 3 віддає рядки як object, а npz тоді вимагає pickle
+                from pandas.api.types import is_numeric_dtype
+
+                numeric = col in ("subject_id", "study_id") and is_numeric_dtype(df[col])
+                # CheXpert: subject_id = "chx_00001" (рядок), MIMIC — int
                 extra[col] = (
-                    np.asarray(df[col].astype(str).tolist(), dtype=np.str_)
-                    if col in ("dicom_id", "ViewPosition", "jpg_path")
-                    else df[col].to_numpy(dtype=np.int64)
+                    df[col].to_numpy(dtype=np.int64)
+                    if numeric
+                    else np.asarray(df[col].astype(str).tolist(), dtype=np.str_)
                 )
     if meta is not None:
         extra["meta"] = np.array(json.dumps(meta, ensure_ascii=False))
@@ -93,7 +101,6 @@ def predict_run(run: str, split: str = "val", final: bool = False, num_workers: 
 
     from mediscan.data.dataset import MIMICDataset
     from mediscan.data.labels import load_labels
-    from mediscan.data.transforms import get_transforms
     from mediscan.models.registry import build_model, find_run_dir
     from mediscan.paths import get_paths
     from mediscan.utils.device import get_device
@@ -112,7 +119,10 @@ def predict_run(run: str, split: str = "val", final: bool = False, num_workers: 
     device = get_device()
     model = build_model(arch, str(weights), device)
     df = load_labels(str(paths.split(f"strict_{split}.csv")))
-    ds = MIMICDataset(df, str(paths.images_root), get_transforms(False, arch == "xrv_densenet121"))
+    from mediscan.data.preprocess import eval_transform, spec_from_run
+
+    spec = spec_from_run(run_dir)  # img_size / CLAHE рану (run_047: 384 px)
+    ds = MIMICDataset(df, str(paths.images_root), eval_transform(spec))
     from mediscan.evaluation.calibration import apply_calibration, apply_temperature, load_run_calibration
 
     logits, labels = predict_logits(model, DataLoader(ds, batch_size=batch_size, num_workers=num_workers), device)
@@ -134,7 +144,9 @@ def predict_run(run: str, split: str = "val", final: bool = False, num_workers: 
             "split": split,
             "weights_md5": file_md5(weights),
             "split_md5": file_md5(paths.split(f"strict_{split}.csv")),
-            "eval_transform": "get_transforms(is_train=False): CLAHE fixed (2.0, 2.0) [P1-0]",
+            "eval_transform": f"get_transforms(is_train=False, img_size={spec.img_size}): CLAHE fixed "
+            f"({spec.clahe_clip_eval}, {spec.clahe_clip_eval}) [P1-0]",
+            "preprocess": spec.to_dict(),
         },
     )
     return out

@@ -128,7 +128,7 @@ def compare_predictions(
     return res
 
 
-def compare_runs(run_a: str, run_b: str, n_boot: int = 2000, seed: int = 42) -> dict[str, Any]:
+def compare_runs(run_a: str, run_b: str, n_boot: int = 2000, seed: int = 42, domains: bool = True) -> dict[str, Any]:
     da, pa = load_run_predictions(run_a)
     db, pb = load_run_predictions(run_b)
     ma, mb = split_md5_of(da, pa), split_md5_of(db, pb)
@@ -140,7 +140,29 @@ def compare_runs(run_a: str, run_b: str, n_boot: int = 2000, seed: int = 42) -> 
         log.warning("md5 спліту відомий не для обох ранів — покладаюсь на перевірку dicom_id")
     res = compare_predictions(pa, pb, n_boot=n_boot, seed=seed, names=(da.name, db.name))
     res["split_md5_val"] = ma or mb
+    if domains:
+        res["generalization"] = generalization_block(run_a, run_b, da, db, n_boot=min(n_boot, 1000), seed=seed)
     return res
+
+
+def generalization_block(run_a: str, run_b: str, da: Path, db: Path, n_boot: int = 1000, seed: int = 42) -> dict:
+    """Домени CheXpert (парний Δ з кешів eval-domains) і середнє падіння стійкості (robustness.json) обох ранів."""
+    from mediscan.evaluation.domains import compare_domains
+    from mediscan.evaluation.robustness import load_robustness
+
+    try:
+        dom = compare_domains(run_a, run_b, n_boot=n_boot, seed=seed)
+    except (FileNotFoundError, ValueError) as e:
+        log.warning("порівняння доменів пропущено: %s", e)
+        dom = {}
+    ra, rb = load_robustness(da), load_robustness(db)
+    return {
+        "domains": dom,
+        "robust_mean_drop": {
+            "a": ra.get("mean_drop") if ra else None,
+            "b": rb.get("mean_drop") if rb else None,
+        },
+    }
 
 
 def _fmt(v, nd=4, sign=False):
@@ -190,6 +212,26 @@ def format_comparison(res: dict) -> str:
         lines += ["", f"Висновок (macro-14): {verdict}."]
     if res.get("consistent"):
         lines.append("* consistent: на val замасковано «порожнього батька при позитивній дитині» (data/hierarchy.py)")
+    gen = res.get("generalization")
+    if gen:
+        lines += ["", "Узагальнення (mediscan eval-domains / robustness):"]
+        titles = {"chexpert_val": "CheXpert val (лейблер)", "chexpert_valid_radiologist": "CheXpert valid (радіологи)"}
+        for d, t in titles.items():
+            b = (gen.get("domains") or {}).get(d)
+            if b:
+                lines.append(row(f"{t} ({len(b['valid_classes'])} кл.)", b["macro"]))
+            else:
+                lines.append(f"{t:<30}н/д (спершу mediscan eval-domains --run для обох)")
+        rd = gen.get("robust_mean_drop") or {}
+        a_, b_ = rd.get("a"), rd.get("b")
+        if a_ is not None or b_ is not None:
+            diff = None if a_ is None or b_ is None else a_ - b_
+            lines.append(
+                f"{'Сер. падіння robustness':<30}{_fmt(a_):>8}{_fmt(b_):>8}{_fmt(diff, sign=True):>9}  "
+                "(менше = стійкіше; без CI)"
+            )
+        else:
+            lines.append(f"{'Сер. падіння robustness':<30}н/д (спершу mediscan robustness --run для обох)")
     return "\n".join(lines)
 
 

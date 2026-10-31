@@ -429,10 +429,14 @@ def evaluate_nlp(
     pairs_csv: Path | None = None,
     n_examples: int = 5,
     out_path: Path | None = None,
+    consistency_run: str | Path | None = None,
+    active_method: str = "f1",
 ) -> tuple[dict[str, Any], list[tuple[str, str]]]:
     """Генерація звітів на спліті + BLEU-1..4, ROUGE-L, METEOR, клінічна узгодженість -> nlp_metrics[_test].json.
 
     Повертає (метрики, приклади [(референс, згенероване)]). Тексти в json НЕ пишуться (DUA).
+    consistency_run: CV-ран (тека) — тоді ще й метрики з фільтрами звіту API (порівняння / узгодженість з рівнями
+    цього класифікатора, evaluation/report_filter.py) -> res["filters"]; рівні з кешу predictions_<split>.npz.
     """
     from mediscan.evaluation.text_metrics import clinical_consistency, label_report, text_report_metrics
 
@@ -457,6 +461,7 @@ def evaluate_nlp(
     # max_len: явний аргумент > дефолт 160 (старі nlp_config.json мали 60, що обрізало 61% звітів)
     dec["max_len"] = max_len or max(int(dec.get("max_len", 0)), DEFAULT_DECODING["max_len"])
     hyps: list[str] = []
+    word_lists: list[list[str]] = []
     for x in dl:
         words = model.generate(
             x.to(dev),
@@ -468,6 +473,7 @@ def evaluate_nlp(
             no_repeat_ngram=dec["no_repeat_ngram"],
         )
         hyps += [" ".join(w) for w in words]
+        word_lists += [list(w) for w in words]
     refs = df["full_report"].astype(str).tolist()
     res: dict[str, Any] = {
         "run": run_dir.name,
@@ -481,6 +487,15 @@ def evaluate_nlp(
         res["clinical_vs_chexpert_labels"] = clinical_consistency(hyps, df[list(LABELS)].fillna(0).to_numpy())
     ref_lab = np.array([[label_report(r)[k] for k in LABELS] for r in refs])
     res["clinical_vs_reference_text"] = clinical_consistency(hyps, ref_lab)
+    if consistency_run is not None:
+        from mediscan.evaluation.report_filter import evaluate_filters, split_levels
+        from mediscan.models.captioner import detokenize
+
+        levels = split_levels(consistency_run, df["jpg_path"].tolist(), split=split, active=active_method)
+        texts = [detokenize(w) if w else "" for w in word_lists]  # як в API: речення з крапкою й великої літери
+        chex = df[list(LABELS)].fillna(0).to_numpy() if set(LABELS) <= set(df.columns) else None
+        res["filters"] = evaluate_filters(texts, refs, levels, chex)
+        res["filters_meta"] = {"cv_run": Path(consistency_run).name, "active_thresholds": active_method}
     res["generated_at"] = datetime.now().isoformat(timespec="seconds")
     suffix = ("" if dec["method"] == "greedy" else f"_{dec['method']}{dec['beam_size']}") + (
         "" if split == "val" else f"_{split}"

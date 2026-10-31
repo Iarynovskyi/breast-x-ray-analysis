@@ -4,8 +4,15 @@ BE/ додається в sys.path, щоб характеризаційні те
 (після фази 6 тести імпортують лише `mediscan.*`; BE/ лишено в sys.path для модулів tests.*).
 """
 
+import os
 import sys
 from pathlib import Path
+
+# Тести — лише CPU: паралельно на GPU часто йде тренування, а частина коду бере device "auto".
+# "-1" (не порожній рядок: у Git Bash на Windows порожня змінна просто зникає і GPU лишається видимою).
+# Свідомо на GPU: MEDISCAN_TEST_GPU=1 pytest
+if os.environ.get("MEDISCAN_TEST_GPU") != "1":
+    os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
 
 import numpy as np
 import pytest

@@ -5,6 +5,7 @@
     mediscan config experiment=convnextv2_tiny_run037    # показати злитий конфіг без запуску
     mediscan eval --split val                            # детальні метрики чемпіона (test лише з --final)
     mediscan thresholds --champion                       # пороги чемпіона на val -> champion.json
+    mediscan thresholds --champion --method all          # youden + f1 + spec90 -> champion.json thresholds_sets
     mediscan predict path/to/x.jpg [--cam out_dir]
     mediscan caption path/to/x.jpg
     mediscan serve
@@ -16,11 +17,17 @@
     mediscan ensemble run_041 run_045 [--tag TAG]        # ансамбль без перетренування -> runs/ens_NNN_<tag>/
     mediscan train-nlp [--encoder-run RUN] [--decoder lstm|attn] [--cache-features] [--limit 200 --epochs 1] [--promote]
     mediscan eval-nlp --run nlp_... [--decoding greedy|beam --beam-size 3 --max-len 160] [--out f.json]
+    mediscan eval-nlp --run nlp_... --consistency [--cv-run run_059]   # + метрики з фільтрами звіту API
     mediscan rescore --all                               # macro_14_consistent для наявних ранів -> runs/_rescore/
+    mediscan eval-domains --run run_055 [--device cpu]  # MIMIC val + CheXpert val + CheXpert радіологи -> domains.json
+    mediscan robustness --run ens_004                    # стійкість до фото-артефактів -> robustness.json
+    mediscan train-view-detector [--device cpu]          # детектор «фронтальний CXR / ні» для API (input guard)
     mediscan probe-vram experiment=densenet121_ema       # пікова VRAM кроку тренування (GPU має бути вільна)
     mediscan doctor
     mediscan data stats [--cooccur]
     mediscan data parents                                # «порожній батько при позитивній дитині» (NaN vs 0.0)
+    mediscan data chexpert-labelers                      # CheXpert labeler vs CheXbert
+    mediscan data prep-chexpert [--labels chexbert] [--limit N]   # CheXpert -> 256 px + спліти chexpert_v1
 
 Усі точки входу — під `if __name__ == "__main__"` / console script, тож DataLoader зі spawn на Windows працює.
 """
@@ -143,76 +150,180 @@ def eval_cmd(
     )
 
 
+def _cached_val_logits(run_dir: Path, weight_files: list[Path]):
+    """(logits, labels) з <run_dir>/predictions_val.npz, якщо кеш чесний; інакше None.
+
+    Умови: є сирі logits, md5 strict_val.csv той самий, npz новіший за всі файли ваг (ваги не мінялись після).
+    """
+    import numpy as np
+
+    from mediscan.models import registry
+
+    npz = run_dir / "predictions_val.npz"
+    if not npz.exists():
+        return None
+    d = np.load(npz, allow_pickle=False)
+    if "logits" not in d.files or "meta" not in d.files:
+        return None
+    meta = json.loads(str(d["meta"]))
+    if meta.get("split_md5") != registry.split_hashes().get("strict_val.csv"):
+        return None
+    if any(not w.exists() or w.stat().st_mtime > npz.stat().st_mtime for w in weight_files):
+        return None
+    return d["logits"].astype(np.float32), d["labels"].astype(np.float32)
+
+
 @app.command("thresholds")
 def thresholds_cmd(
     run: str = typer.Option(None, help="Ран (run_XXX...), для ваг якого рахувати пороги"),
     champion: bool = typer.Option(False, "--champion", help="Пороги чемпіона -> його run_dir і champion.json"),
-    method: str = typer.Option("youden", help="youden | f1_grid | fbeta"),
+    method: str = typer.Option(
+        "youden", help="youden | f1 | spec90 | f1_grid | fbeta; кілька через кому або all (= youden,f1,spec90)"
+    ),
     beta: float = typer.Option(1.0, help="beta для fbeta"),
+    use_cache: bool = typer.Option(
+        True, "--cache/--no-cache", help="Логіти val з predictions_val.npz рану (без GPU), якщо кеш свіжий"
+    ),
+    device: str = typer.Option("auto", help="auto | cuda | cpu (лише якщо кешу немає)"),
 ) -> None:
-    """Пороги класів на val (Youden — метод, яким пораховано пороги чемпіона)."""
-    from torch.utils.data import DataLoader
+    """Пороги класів на val + таблиця «як у застосунку» (позитивів/хибних тривог на знімок, macro sens/spec/F1).
+
+    youden -> thresholds.json (+ поле thresholds у champion.json, як раніше); f1 / spec90 -> thresholds_<m>.json.
+    З --champion усі пораховані набори з APP_METHODS пишуться в champion.json -> thresholds_sets; активний набір
+    для API вибирає configs/api.yaml (api.threshold_method).
+    """
+    from datetime import datetime
 
     from mediscan.constants import LABELS
-    from mediscan.data.dataset import MIMICDataset
-    from mediscan.data.labels import load_labels
-    from mediscan.data.transforms import get_transforms
-    from mediscan.evaluation.predict import predict_logits
-    from mediscan.evaluation.thresholds import compute_thresholds, operating_points
+    from mediscan.evaluation.calibration import apply_calibration, load_run_calibration
+    from mediscan.evaluation.thresholds import (
+        APP_METHODS,
+        METHODS,
+        compute_thresholds,
+        format_summary_table,
+        level_summary,
+        operating_points,
+        threshold_summary,
+    )
     from mediscan.models import registry
-    from mediscan.paths import get_paths
-    from mediscan.utils.device import get_device
 
     if bool(run) == champion:
         raise typer.BadParameter("вкажи або --run, або --champion")
-    paths = get_paths()
-    device = get_device()
+    methods = list(APP_METHODS) if method == "all" else [m.strip() for m in method.split(",") if m.strip()]
+    bad = [m for m in methods if m not in METHODS]
+    if bad:
+        raise typer.BadParameter(f"невідомі методи {bad}; доступні: {METHODS} або all")
+    info = registry.load_champion() if champion else None
     if champion:
-        model, info = registry.load_champion_model(device)  # одиночна модель або ансамбль
-        run_dir, arch = Path(registry._abs(info["run_dir"])), info["arch"]
+        run_dir = Path(registry._abs(info["run_dir"]))
+        weight_files = (
+            [Path(registry._abs(m["weights"])) for m in info["members"]]
+            if registry.is_ensemble(info)
+            else [Path(registry._abs(info["weights"])), run_dir / "best.pth"]
+        )
     else:
         run_dir = Path(registry.find_run_dir(run))
         if (run_dir / "members.json").exists():
             raise typer.BadParameter("для ансамблю пороги рахує mediscan ensemble (або --champion, якщо він чемпіон)")
-        metrics = json.loads((run_dir / "metrics.json").read_text(encoding="utf-8"))
-        arch = metrics["model_name"]
-        model = registry.build_model(arch, str(run_dir / "best.pth"), device)
-    df = load_labels(str(paths.split("strict_val.csv")))
-    ds = MIMICDataset(df, str(paths.images_root), get_transforms(False, arch == "xrv_densenet121"))
-    from mediscan.evaluation.calibration import apply_calibration, load_run_calibration
+        weight_files = [run_dir / "best.pth"]
 
-    logits, labels = predict_logits(model, DataLoader(ds, batch_size=32, num_workers=2), device)
-    # Пороги рахуються на ВІДКАЛІБРОВАНИХ ймовірностях рану (якщо є temperature.json), як їх бачить API
+    cached = _cached_val_logits(run_dir, weight_files) if use_cache else None
+    if cached is not None:
+        logits, labels = cached
+        typer.echo(f"Логіти val з кешу {run_dir.name}/predictions_val.npz (GPU не потрібна)")
+    else:
+        from torch.utils.data import DataLoader
+
+        from mediscan.data.labels import load_labels
+        from mediscan.data.preprocess import MultiSpecDataset, spec_from_run
+        from mediscan.evaluation.predict import predict_logits
+        from mediscan.paths import get_paths
+        from mediscan.utils.device import get_device
+
+        dev = get_device(device)
+        paths = get_paths()
+        if champion:
+            model, info = registry.load_champion_model(dev)  # одиночна модель або ансамбль
+            specs = registry.champion_specs(info)  # свій img_size кожній моделі
+        else:
+            metrics = json.loads((run_dir / "metrics.json").read_text(encoding="utf-8"))
+            model = registry.build_model(metrics["model_name"], str(run_dir / "best.pth"), dev)
+            specs = [spec_from_run(run_dir)]
+        df = load_labels(str(paths.split("strict_val.csv")))
+        ds = MultiSpecDataset(df, str(paths.images_root), specs)
+        logits, labels = predict_logits(model, DataLoader(ds, batch_size=32, num_workers=2), dev)
+        del model
+    # Пороги рахуються на ВІДКАЛІБРОВАНИХ ймовірностях рану (temperature.json), як їх бачить API
     probs = apply_calibration(logits, load_run_calibration(run_dir))
-    thr = compute_thresholds(labels, probs, list(LABELS), method=method, beta=beta)
-    suffix = "" if method == "youden" else f"_{method}"
-    out = run_dir / f"thresholds{suffix}.json"
-    out.write_text(json.dumps(thr, indent=4), encoding="utf-8")
-    (run_dir / f"thresholds_report{suffix}.json").write_text(
-        json.dumps(
-            {
-                "method": method,
-                "beta": beta,
-                "split": "val",
-                "thresholds": thr,
-                "operating_points": operating_points(labels, probs, list(LABELS), thr),
-            },
-            indent=2,
-        ),
-        encoding="utf-8",
+
+    sets, summaries = {}, {}
+    for m in methods:
+        thr = compute_thresholds(labels, probs, list(LABELS), method=m, beta=beta)
+        suffix = "" if m == "youden" else f"_{m}"
+        out = run_dir / f"thresholds{suffix}.json"
+        out.write_text(json.dumps(thr, indent=4), encoding="utf-8")
+        summaries[m] = threshold_summary(labels, probs, thr, list(LABELS))
+        (run_dir / f"thresholds_report{suffix}.json").write_text(
+            json.dumps(
+                {
+                    "method": m,
+                    "beta": beta,
+                    "split": "val",
+                    "thresholds": thr,
+                    "operating_points": operating_points(labels, probs, list(LABELS), thr),
+                    "summary": summaries[m],
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        sets[m] = thr
+        typer.echo(f"Пороги ({m}) -> {out}")
+
+    current = run_dir / "thresholds.json"
+    if "youden" not in sets and current.exists():  # для порівняння: пороги, які зараз у рані (Youden)
+        cur = json.loads(current.read_text(encoding="utf-8"))
+        summaries = {"поточні": threshold_summary(labels, probs, cur, list(LABELS)), **summaries}
+    true_pos = summaries[methods[0]]["true_pos_per_image"]
+    typer.echo(f"\nval ({len(labels)} знімків; справжніх позитивних міток на знімок {true_pos:.2f}):")
+    typer.echo(format_summary_table(summaries))
+    levels = None
+    if {"f1", "spec90"} <= set(sets):
+        levels = level_summary(labels, probs, sets, "f1", list(LABELS))
+        typer.echo(
+            "\nРівні (f1 + spec90): "
+            + "; ".join(
+                f"{k}: {v['per_image']:.2f}/знімок, справжніх позитивів {v['share_true_positive']:.0%}"
+                for k, v in levels.items()
+            )
+        )
+    (run_dir / "thresholds_summary.json").write_text(
+        json.dumps({"split": "val", "methods": summaries, "levels": levels}, indent=2), encoding="utf-8"
     )
-    typer.echo(f"Пороги ({method}) -> {out}")
-    if champion and method == "youden":
+
+    if champion:
         from mediscan.evaluation.metrics import masked_macro_weighted_auroc
 
         macro, _, _ = masked_macro_weighted_auroc(labels, probs, list(LABELS))
-        registry.update_champion(
-            thresholds=thr,
-            thresholds_file=registry._rel(str(out)),
-            thresholds_method="Youden J на strict_val (No Finding: F0.5, >=0.35)",
-            val_auroc_recomputed=round(macro, 4),
-        )
-        typer.echo(f"champion.json оновлено (val macro {macro:.4f})")
+        fields = {"val_auroc_recomputed": round(macro, 4)}
+        if "youden" in sets:
+            fields.update(
+                thresholds=sets["youden"],
+                thresholds_file=registry._rel(str(run_dir / "thresholds.json")),
+                thresholds_method="Youden J на strict_val (No Finding: F0.5, >=0.35)",
+            )
+        app_sets = {m: t for m, t in sets.items() if m in APP_METHODS}
+        if app_sets:
+            prev = registry.champion_threshold_sets(info)
+            prev.update(app_sets)
+            fields.update(
+                thresholds_sets=prev,
+                thresholds_sets_run=info["run"],
+                thresholds_sets_split="val",
+                thresholds_sets_at=datetime.now().isoformat(timespec="seconds"),
+            )
+        registry.update_champion(**fields)
+        typer.echo(f"\nchampion.json оновлено ({', '.join(sets)}; val macro {macro:.4f})")
 
 
 @app.command()
@@ -238,10 +349,14 @@ def predict(
         return
     if not images:
         raise typer.BadParameter("вкажи знімки або --run RUN")
+    from mediscan.api.app import load_settings
     from mediscan.api.service import MediScanService
     from mediscan.utils.device import get_device
 
-    svc = MediScanService.from_champion(get_device(device), use_nlp=False)
+    settings = load_settings()  # той самий набір порогів, що в API (api.threshold_method)
+    svc = MediScanService.from_champion(
+        get_device(device), use_nlp=False, threshold_method=settings["threshold_method"]
+    )
     results = {}
     for path in images:
         data = path.read_bytes()
@@ -261,10 +376,11 @@ def predict(
         )
         return
     for path, rows in results.items():
-        typer.echo(f"\n{path}  ({svc.arch}, {svc.info.get('run')})")
+        typer.echo(f"\n{path}  ({svc.arch}, {svc.info.get('run')}, пороги {svc.threshold_method})")
         for r in rows:
             mark = "✔" if r["is_detected"] else " "
-            typer.echo(f"  {mark} {r['name_uk']:<28} {r['probability']:.3f}  (поріг {r['threshold']:.3f})")
+            level = f"  {r['level']}" if r.get("level") else ""
+            typer.echo(f"  {mark} {r['name_uk']:<28} {r['probability']:.3f}  (поріг {r['threshold']:.3f}){level}")
     if cam_dir:
         typer.echo(f"Grad-CAM -> {cam_dir} (похідні знімків MIMIC: не публікувати)")
 
@@ -291,16 +407,21 @@ def caption(
     images: list[Path] = typer.Argument(..., exists=True, dir_okay=False, help="JPG/PNG знімки"),
     method: str = typer.Option(None, help="greedy | beam | sampling (дефолт з nlp_config.json)"),
     device: str = typer.Option("auto", help="auto | cuda | cpu"),
+    strip: bool = typer.Option(
+        None, "--strip/--no-strip", help="Прибрати речення-порівняння (дефолт: api.strip_comparisons)"
+    ),
 ) -> None:
     """Згенерувати текстовий звіт для знімків (NLP-модель з models/nlp/)."""
+    from mediscan.api.app import load_settings
     from mediscan.api.service import MediScanService
     from mediscan.utils.device import get_device
 
-    svc = MediScanService.from_champion(get_device(device), use_nlp=True)
+    strip = load_settings()["strip_comparisons"] if strip is None else strip
+    svc = MediScanService.from_champion(get_device(device), use_nlp=True, strip_comparisons=strip)
     if method:
         svc.nlp.decoding = {**svc.nlp.decoding, "method": method}
     for path in images:
-        x = svc.preprocess(path.read_bytes())
+        x = svc.preprocess_nlp(path.read_bytes())
         typer.echo(f"\n{path} [{svc.nlp.decoding['method']}]\n{svc.report(x)}")
 
 
@@ -372,12 +493,23 @@ def eval_nlp_cmd(
     batch_size: int = typer.Option(32),
     device: str = typer.Option("auto", help="auto | cuda | cpu"),
     num_workers: int = typer.Option(2),
+    consistency: bool = typer.Option(
+        False, "--consistency", help="Ще й метрики з фільтрами звіту API (порівняння, узгодженість з класифікатором)"
+    ),
+    cv_run: str = typer.Option(None, help="CV-ран для рівнів (дефолт: чемпіон); потрібні його npz і пороги f1/spec90"),
 ) -> None:
     """Генерація звітів (greedy) + BLEU-1..4, ROUGE-L, METEOR, клінічна узгодженість -> nlp_metrics.json."""
+    from mediscan.models import registry
     from mediscan.models.registry import find_run_dir
     from mediscan.training.nlp_trainer import evaluate_nlp
 
     run_dir = Path(run) if Path(run).is_dir() else Path(find_run_dir(run))
+    cons_dir, active = None, "f1"
+    if consistency:
+        from mediscan.api.app import load_settings
+
+        active = load_settings()["threshold_method"]
+        cons_dir = Path(find_run_dir(cv_run)) if cv_run else Path(registry._abs(registry.load_champion()["run_dir"]))
     try:
         res, ex = evaluate_nlp(
             run_dir,
@@ -392,6 +524,8 @@ def eval_nlp_cmd(
             device=device,
             n_examples=examples,
             out_path=Path(out) if out else None,
+            consistency_run=cons_dir,
+            active_method=active,
         )
     except PermissionError as e:
         typer.echo(f"Відмовлено: {e}", err=True)
@@ -410,6 +544,14 @@ def eval_nlp_cmd(
         f1 = (res.get(key) or {}).get("macro_f1")
         if f1 is not None:
             typer.echo(f"Клінічна узгодженість ({title}, rule-based): macro-F1 {f1:.4f}")
+    if res.get("filters"):
+        from mediscan.evaluation.report_filter import format_filters
+
+        meta = res["filters_meta"]
+        typer.echo(
+            f"\nФільтри звіту (рівні {meta['cv_run']}, пороги {meta['active_thresholds']}; rule-based macro-F1):"
+        )
+        typer.echo(format_filters(res["filters"]))
     for i, (ref, hyp) in enumerate(ex, 1):  # тексти MIMIC: лише в консоль, не публікувати (DUA)
         typer.echo(f"\n--- приклад {i}\nРЕФЕРЕНС:    {ref}\nЗГЕНЕРОВАНО: {hyp}")
     typer.echo(f"\nМетрики -> {res['saved_to']}")
@@ -476,12 +618,16 @@ def compare(
     seed: int = typer.Option(42),
     as_json: bool = typer.Option(False, "--json", help="Вивести JSON замість таблиці"),
     out: str = typer.Option(None, help="Зберегти JSON у файл"),
+    domains: bool = typer.Option(True, "--domains/--no-domains", help="Ще домени CheXpert і стійкість (з кешів)"),
 ) -> None:
-    """Парний bootstrap Δ AUROC (A − B) на тих самих знімках val: macro-14, core-12, класи; p = P(Δ ≤ 0)."""
+    """Парний bootstrap Δ AUROC (A − B) на тих самих знімках val: macro-14, core-12, класи; p = P(Δ ≤ 0).
+
+    З --domains (дефолт): ще парний Δ на CheXpert val / radiologist-valid (кеші mediscan eval-domains) і середнє
+    падіння macro AUROC у mediscan robustness обох ранів."""
     from mediscan.evaluation.compare import IncomparableRuns, compare_runs, format_comparison
 
     try:
-        res = compare_runs(run_a, run_b, n_boot=n_boot, seed=seed)
+        res = compare_runs(run_a, run_b, n_boot=n_boot, seed=seed, domains=domains)
     except (IncomparableRuns, FileNotFoundError, ValueError) as e:
         typer.echo(f"Порівняння неможливе: {e}", err=True)
         raise typer.Exit(1) from e
@@ -516,6 +662,90 @@ def rescore(
             f"{r['macro_14_consistent'] - r['macro_14']:>+9.4f}{r['macro_12']:>9.4f}{r['macro_12_consistent']:>9.4f}"
         )
     typer.echo(f"-> {out.parent}")
+
+
+def _devices(device: str):
+    from mediscan.utils.device import get_device
+
+    return get_device(device)
+
+
+@app.command("eval-domains")
+def eval_domains_cmd(
+    run: str = typer.Option(..., "--run", help="Ран або ансамбль: run_055, ens_004 ..."),
+    device: str = typer.Option("auto", help="auto | cuda | cpu (cpu — якщо GPU зайнята тренуванням)"),
+    domains: str = typer.Option("mimic_val,chexpert_val,chexpert_valid_radiologist", help="Домени через кому"),
+    n_boot: int = typer.Option(1000, help="Bootstrap по пацієнтах (0 = без CI)"),
+    min_count: int = typer.Option(10, help="Мін. позитивів і негативів класу в домені, інакше «н/д»"),
+    limit: int = typer.Option(None, help="Smoke: перші N знімків домену (без кешу, у runs/_smoke/)"),
+    batch_size: int = typer.Option(64),
+    num_workers: int = typer.Option(4),
+) -> None:
+    """Крос-доменна оцінка: MIMIC val, CheXpert val, CheXpert valid (радіологи) -> <run_dir>/domains.json."""
+    from mediscan.evaluation.domains import DOMAINS, eval_domains, format_domains
+
+    ds = tuple(d.strip() for d in domains.split(",") if d.strip())
+    bad = [d for d in ds if d not in DOMAINS]
+    if bad:
+        raise typer.BadParameter(f"невідомі домени {bad}; доступні {DOMAINS}")
+    out, res = eval_domains(
+        run,
+        ds,
+        _devices(device),
+        n_boot=n_boot,
+        min_count=min_count,
+        limit=limit,
+        batch_size=batch_size,
+        num_workers=num_workers,
+    )
+    typer.echo(format_domains(res))
+    typer.echo(f"-> {out}")
+
+
+@app.command()
+def robustness(
+    run: str = typer.Option(..., "--run", help="Ран або ансамбль: run_055, ens_004 ..."),
+    device: str = typer.Option("auto", help="auto | cuda | cpu"),
+    only: str = typer.Option(None, help="Лише ці спотворення через кому (jpeg,rotate,...)"),
+    n_boot: int = typer.Option(200, help="Парний bootstrap для CI падіння (0 = без CI)"),
+    limit: int = typer.Option(None, help="Smoke: перші N знімків val (без кешу, у runs/_smoke/)"),
+    clahe_n: int = typer.Option(128, help="Знімків для перевірки, чи CLAHE маскує спотворення (0 = пропустити)"),
+    batch_size: int = typer.Option(64),
+    num_workers: int = typer.Option(4),
+) -> None:
+    """Стійкість до «фото з телефона»: MIMIC val зі спотвореннями -> падіння macro AUROC, <run_dir>/robustness.json."""
+    from mediscan.evaluation.robustness import format_robustness, run_robustness
+
+    out, res = run_robustness(
+        run,
+        [x.strip() for x in only.split(",")] if only else None,
+        _devices(device),
+        n_boot=n_boot,
+        limit=limit,
+        batch_size=batch_size,
+        num_workers=num_workers,
+        clahe_n=clahe_n,
+    )
+    typer.echo(format_robustness(res))
+    typer.echo(f"-> {out}")
+
+
+@app.command("train-view-detector")
+def train_view_detector_cmd(
+    device: str = typer.Option("auto", help="auto | cuda | cpu (на CPU ~5–10 хв)"),
+    n_train: int = typer.Option(3000, help="Знімків кожного класу (frontal / lateral) для train"),
+    n_val: int = typer.Option(600, help="Знімків кожного класу з відкладених пацієнтів (оцінка)"),
+    n_mimic: int = typer.Option(500, help="Фронтальних MIMIC val для перевірки хибних тривог"),
+    num_workers: int = typer.Option(0),
+) -> None:
+    """Детектор «фронтальний CXR / ні» на заморожених фічах чемпіона (CheXpert frontal vs lateral) для API."""
+    from mediscan.training.view_detector import train_view_detector
+
+    out, rep = train_view_detector(
+        _devices(device), n_train=n_train, n_val=n_val, n_mimic=n_mimic, num_workers=num_workers
+    )
+    typer.echo(json.dumps(rep["metrics"], ensure_ascii=False, indent=2))
+    typer.echo(f"-> {out}  (API знайде його сам за md5 енкодера; закріпити: скопіюй view_detector.json у models/)")
 
 
 @app.command()
@@ -683,6 +913,49 @@ def data_parents(out: str = typer.Option(None, help="Зберегти JSON")) ->
     )
     if out:
         Path(out).write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+@data_app.command("prep-chexpert")
+def data_prep_chexpert(
+    labels: str = typer.Option(
+        "chexpert", help="chexpert (train.csv, лейблер як у MIMIC) | chexbert (train_cheXbert.csv)"
+    ),
+    workers: int = typer.Option(8, help="Потоків ресайзу"),
+    limit: int = typer.Option(None, help="Smoke: лише перші N фронтальних знімків train"),
+    val_frac: float = typer.Option(0.05, help="Частка пацієнтів у chexpert_val (early stopping претрейну)"),
+    seed: int = typer.Option(42),
+    min_side: int = typer.Option(100, help="Виключити знімки з коротшою стороною < N px (після ресайзу)"),
+) -> None:
+    """CheXpert-v1.0-small: фронтальні -> 256 px JPEG q95 (data/interim/chexpert_256) + спліти chexpert_v1."""
+    from mediscan.data.chexpert import compare_labelers, format_labeler_table, prep_chexpert
+    from mediscan.paths import get_paths
+
+    paths = get_paths()
+    if labels == "chexbert":
+        typer.echo("Мітки CheXbert vs лейблер CheXpert (фронтальні train, кількості):")
+        typer.echo(format_labeler_table(compare_labelers(paths)))
+    m = prep_chexpert(
+        paths, labels=labels, workers=workers, limit=limit, val_frac=val_frac, seed=seed, min_side=min_side
+    )
+    typer.echo(f"Знімки: {m['status']} -> {m['images_root']}")
+    ex = m["excluded_small"]
+    typer.echo(f"Виключено малих (коротша сторона < {ex['min_side']} px): {ex['count']} -> excluded_small.csv")
+    for n, f in m["files"].items():
+        typer.echo(f"  {n}: {f['rows']} знімків, {f['patients']} пацієнтів")
+    typer.echo(f"Проєкції train: {m['views']}; manifest -> {paths.chexpert_splits_root / 'manifest.json'}")
+
+
+@data_app.command("chexpert-labelers")
+def data_chexpert_labelers() -> None:
+    """Як CheXbert (train_cheXbert.csv) кодує 1 / -1 / NaN порівняно з лейблером CheXpert (train.csv), по класах."""
+    from mediscan.data.chexpert import compare_labelers, format_labeler_table
+    from mediscan.paths import get_paths
+
+    res = compare_labelers(get_paths())
+    typer.echo(
+        f"Фронтальні train: {res['n']} (з мітками CheXbert: {res['n_chexbert']}); lbl = train.csv, cxb = CheXbert"
+    )
+    typer.echo(format_labeler_table(res))
 
 
 @data_app.command("md5")

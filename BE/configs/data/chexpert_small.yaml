@@ -1,16 +1,8 @@
-# CheXpert-v1.0-small (Stanford AIMI, окрема ліцензія) для ПРЕТРЕЙНУ. Дані не завантажуються автоматично:
-# розпакуй архів так, щоб було data/raw/chexpert/CheXpert-v1.0-small/{train.csv, valid.csv, train/, valid/}
-# (або вкажи paths.chexpert_root / змінну MEDISCAN_CHEXPERT_ROOT). ~191k фронтальних знімків у train.csv.
-# Спліти: train/val — з train.csv за пацієнтами (chexpert_val_frac), test = valid.csv (лише --final).
+# CheXpert-v1.0-small (Stanford AIMI, Research Use Agreement: лише некомерційне дослідження; знімки й похідні
+# зображення не поширювати). Сирі дані: data/raw/chexpert/{train.csv, valid.csv, train/, valid/, train_cheXbert.csv}.
+# Перед тренуванням: mediscan data prep-chexpert  (фронтальні -> 256 px JPEG q95 + спліти chexpert_v1).
+# Цей файл лише задає шляхи; які джерела йдуть у train/val — вирішує експеримент (data.sources, data.val_source).
 paths:
   chexpert_root: data/raw/chexpert
-data:
-  dataset: chexpert
-  split: chexpert_small
-  uncertain_policy: ignore
-  parent_blank_policy: zero        # для CheXpert не підтримується (потрібен сирий chexpert MIMIC)
-  img_size: 256                    # small-версія ~320x390 -> LongestMaxSize 256, як у MIMIC
-  clahe_clip_train: 2.5
-  clahe_clip_eval: 2.0
-  chexpert_val_frac: 0.05          # ~3.2k пацієнтів / ~9.5k знімків у val
-  limit: null
+  chexpert_images_root: data/interim/chexpert_256
+  chexpert_splits_root: data/processed/splits/chexpert_v1

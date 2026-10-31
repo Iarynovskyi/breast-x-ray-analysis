@@ -91,6 +91,7 @@ def render_gallery(
     classes=GALLERY_CLASSES,
     method: str = "gradcam",
     is_xrv: bool = False,
+    spec=None,
 ) -> list[dict]:
     """F13: по одній фігурі на клас (рядки: приклади TP/FP/FN; стовпчики: знімок, CAM). Повертає опис фігур."""
     from pytorch_grad_cam.utils.image import show_cam_on_image
@@ -100,7 +101,12 @@ def render_gallery(
     from mediscan.reporting.style import plt
 
     S.apply_style()
-    tf = get_transforms(False, is_xrv)
+    if spec is not None:  # PreprocSpec моделі (img_size / CLAHE рану)
+        from mediscan.data.preprocess import eval_transform
+
+        tf = eval_transform(spec)
+    else:
+        tf = get_transforms(False, is_xrv)
     explainer = CamExplainer(model.to(device), method=method)
     out_dir.mkdir(parents=True, exist_ok=True)
     labels, probs, paths = preds["labels"], preds["probs"], preds["jpg_path"]

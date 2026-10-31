@@ -64,6 +64,7 @@ def test_nlp_weights_load_strict(be_root):
         cfg["vocab_size"],
         encoder_weights_path=None,
         model_name=cfg["encoder_arch"],
+        decoder=cfg.get("decoder", "lstm"),  # з 29.10 у models/nlp/ — attn
     )
     state = torch.load(be_root / cfg["weights"], map_location="cpu", weights_only=True)
     model.load_state_dict(state, strict=True)

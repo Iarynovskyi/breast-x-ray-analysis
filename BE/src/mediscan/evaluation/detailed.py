@@ -17,9 +17,7 @@ from sklearn.metrics import average_precision_score, confusion_matrix
 from torch.utils.data import DataLoader
 
 from mediscan.constants import LABELS, NON_PATHOLOGY, UKR_LABELS
-from mediscan.data.dataset import MIMICDataset
 from mediscan.data.labels import load_labels
-from mediscan.data.transforms import get_transforms
 from mediscan.evaluation.metrics import bootstrap_auroc_ci, masked_macro_weighted_auroc
 from mediscan.models.classifier import MIMICModel
 from mediscan.paths import get_paths
@@ -71,13 +69,9 @@ def evaluate_detailed(
     df = load_labels(str(paths.split(f"strict_{split}.csv")))
     if limit:
         df = df.head(limit).copy()
-    is_xrv = model_name == "xrv_densenet121"
-    loader = DataLoader(
-        MIMICDataset(df, str(paths.images_root), get_transforms(False, is_xrv)),
-        batch_size=32,
-        shuffle=False,
-        num_workers=num_workers,
-    )
+    from mediscan.data.preprocess import MultiSpecDataset, PreprocSpec, to_device
+    from mediscan.models.registry import champion_specs
+
     if weights_path is None:  # чемпіон-ансамбль: середнє логітів членів
         from mediscan.models.registry import load_champion_model
 
@@ -86,11 +80,23 @@ def evaluate_detailed(
         model = MIMICModel(model_name=model_name, num_classes=len(LABELS), pretrained=False)
         model.load_state_dict(torch.load(weights_path, map_location="cpu", weights_only=True), strict=True)
         model.to(device).eval()
+    # препроцесинг: ваги чемпіона -> специфікації з champion.json (по члену для ансамблю); інші ваги — дефолт 256
+    specs = (
+        champion_specs(champ)
+        if champ is not None and weights_path_is_champion
+        else [PreprocSpec(is_xrv=model_name == "xrv_densenet121")]
+    )
+    loader = DataLoader(
+        MultiSpecDataset(df, str(paths.images_root), specs),
+        batch_size=32,
+        shuffle=False,
+        num_workers=num_workers,
+    )
 
     ys, ps = [], []
     with torch.no_grad():
         for images, labels in loader:
-            ps.append(model(images.to(device)).float().cpu().numpy())  # логіти; калібрування нижче
+            ps.append(model(to_device(images, device)).float().cpu().numpy())  # логіти; калібрування нижче
             ys.append(labels.numpy())
     from mediscan.evaluation.calibration import apply_calibration
     from mediscan.models.registry import champion_calibration

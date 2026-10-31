@@ -111,6 +111,36 @@ def champion_thresholds(info=None):
     return thr or {}
 
 
+def champion_threshold_sets(info=None) -> dict[str, dict[str, float]]:
+    """Набори порогів чемпіона {метод: {клас: поріг}} (youden | f1 | spec90; 29.10).
+
+    `thresholds_sets` у champion.json приймається лише якщо `thresholds_sets_run` == поточний ран (захист від
+    наборів попереднього чемпіона). `youden` завжди є: це поле `thresholds` (так було й раніше).
+    """
+    info = info or load_champion()
+    sets = {}
+    if info.get("thresholds_sets") and info.get("thresholds_sets_run") == info.get("run"):
+        sets = {k: dict(v) for k, v in info["thresholds_sets"].items() if v}
+    base = champion_thresholds(info)
+    if base and "youden" not in sets:
+        sets["youden"] = base
+    return sets
+
+
+def run_threshold_sets(run_dir) -> dict:
+    """thresholds{,_f1,_spec90}.json рану -> поля champion.json (для promote). Порожньо, якщо немає f1/spec90."""
+    sets = {}
+    files = {"youden": "thresholds.json", "f1": "thresholds_f1.json", "spec90": "thresholds_spec90.json"}
+    for method, fname in files.items():
+        path = os.path.join(_abs(run_dir), fname)
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                sets[method] = json.load(f)
+    if not ({"f1", "spec90"} & set(sets)):
+        return {}
+    return {"thresholds_sets": sets, "thresholds_sets_run": os.path.basename(os.path.normpath(_abs(run_dir)))}
+
+
 def champion_calibration(info=None):
     """Калібрування чемпіона {"method", "params"} або None (некалібрований -> sigmoid без змін).
 
@@ -184,8 +214,29 @@ def load_champion_model(device=None):
 
         device = device or get_device()
         members = [build_model(m["arch"], m["weights"], device) for m in info["members"]]
-        return EnsembleModel(members, [m["run"] for m in info["members"]]).to(device).eval(), info
+        specs = [member_spec(m) for m in info["members"]]
+        return EnsembleModel(members, [m["run"] for m in info["members"]], specs).to(device).eval(), info
     return build_model(info["arch"], info["weights"], device), info
+
+
+def member_spec(m: dict):
+    """PreprocSpec члена ансамблю / чемпіона: поле `preprocess`, інакше config.yaml його рану, інакше дефолт 256."""
+    from mediscan.data.preprocess import spec_from_dict, spec_from_run
+
+    if m.get("preprocess"):
+        return spec_from_dict(m)
+    rd = m.get("run_dir")
+    if rd and os.path.isdir(_abs(rd)):
+        return spec_from_run(_abs(rd))
+    return spec_from_dict(m)
+
+
+def champion_specs(info=None) -> list:
+    """Специфікації входу чемпіона: [spec] для одиночного, по одній на члена для ансамблю."""
+    info = info or load_champion()
+    if is_ensemble(info):
+        return [member_spec(m) for m in info["members"]]
+    return [member_spec(info)]
 
 
 def promote_ensemble(ens_dir, val_auroc, test_auroc=None, thresholds=None, extra=None):
@@ -210,7 +261,14 @@ def promote_ensemble(ens_dir, val_auroc, test_auroc=None, thresholds=None, extra
                 f"md5 ваг {m['run']} не збігається з members.json: ваги змінились після створення ансамблю"
             )
         members.append(
-            {"run": m["run"], "run_dir": m["run_dir"], "arch": m["arch"], "weights": _rel(dst), "weights_md5": md5}
+            {
+                "run": m["run"],
+                "run_dir": m["run_dir"],
+                "arch": m["arch"],
+                "weights": _rel(dst),
+                "weights_md5": md5,
+                "preprocess": member_spec(m).to_dict(),  # свій img_size / CLAHE для кожного члена
+            }
         )
     previous = previous_champion_entry(ens_dir)
     info = {
@@ -223,8 +281,8 @@ def promote_ensemble(ens_dir, val_auroc, test_auroc=None, thresholds=None, extra
         "combine": spec.get("combine", "mean_raw_logits"),
         "val_auroc": None if val_auroc is None else round(float(val_auroc), 4),
         "test_auroc": None if test_auroc is None else round(float(test_auroc), 4),
-        "img_size": DEFAULT_IMG_SIZE,
-        "transforms": DEFAULT_TRANSFORMS,
+        "img_size": sorted({m["preprocess"]["img_size"] for m in members}),  # довідково; вхід — по членах
+        "transforms": "per member: preprocess у members[*]",
         "thresholds": thresholds,
         "split_md5": split_hashes(),
         "promoted_at": datetime.now().isoformat(timespec="seconds"),
@@ -250,6 +308,12 @@ def promote_to_champion(
         raise FileNotFoundError(src)
     os.makedirs(WEIGHTS_DIR, exist_ok=True)
     previous = previous_champion_entry(run_dir)
+    from mediscan.data.preprocess import PreprocSpec, spec_from_run
+
+    # препроцесинг — з config.yaml рану (run_047: 384 px); img_size-аргумент — лише для ранів без config
+    spec = spec_from_run(_abs(run_dir))
+    if not os.path.exists(os.path.join(_abs(run_dir), "config.yaml")) and img_size:
+        spec = PreprocSpec(img_size=int(img_size), is_xrv=arch == "xrv_densenet121")
     dst = os.path.join(WEIGHTS_DIR, f"champion_{arch}.pth")
     if os.path.abspath(src) != os.path.abspath(dst):
         shutil.copy2(src, dst)
@@ -262,8 +326,10 @@ def promote_to_champion(
         "weights_md5": file_md5(dst),
         "val_auroc": None if val_auroc is None else round(float(val_auroc), 4),
         "test_auroc": None if test_auroc is None else round(float(test_auroc), 4),
-        "img_size": img_size,
-        "transforms": transforms or (XRV_TRANSFORMS if arch == "xrv_densenet121" else DEFAULT_TRANSFORMS),
+        "img_size": spec.img_size,
+        "preprocess": spec.to_dict(),
+        "transforms": transforms
+        or (XRV_TRANSFORMS if arch == "xrv_densenet121" else DEFAULT_TRANSFORMS.replace("256", str(spec.img_size))),
         "thresholds": thresholds,
         "split_md5": split_hashes(),
         "promoted_at": datetime.now().isoformat(timespec="seconds"),
@@ -429,7 +495,8 @@ def promote_run(run, arch=None, from_weights=None, val_auroc=None, test_auroc=No
         if os.path.exists(tpath):
             with open(tpath, encoding="utf-8") as f:
                 thr = json.load(f)
-        return promote_ensemble(run_dir, val, test_auroc, thresholds=thr, extra=run_calibration_extra(run_dir) or None)
+        extra = {**run_calibration_extra(run_dir), **run_threshold_sets(run_dir)}
+        return promote_ensemble(run_dir, val, test_auroc, thresholds=thr, extra=extra or None)
     arch = arch or metrics.get("model_name")
     if not arch:
         raise ValueError("Не вдалося визначити архітектуру: передай arch")
@@ -453,6 +520,5 @@ def promote_run(run, arch=None, from_weights=None, val_auroc=None, test_auroc=No
         with open(thr_path, encoding="utf-8") as f:
             thresholds = json.load(f)
     img_size = (metrics.get("config") or {}).get("img_size", DEFAULT_IMG_SIZE)
-    return promote_to_champion(
-        run_dir, arch, val, test, img_size=img_size, thresholds=thresholds, extra=run_calibration_extra(run_dir) or None
-    )
+    extra = {**run_calibration_extra(run_dir), **run_threshold_sets(run_dir)}
+    return promote_to_champion(run_dir, arch, val, test, img_size=img_size, thresholds=thresholds, extra=extra or None)

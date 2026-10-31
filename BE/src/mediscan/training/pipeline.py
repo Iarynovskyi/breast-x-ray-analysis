@@ -54,16 +54,18 @@ def _write_json(path: Path, data: Any) -> None:
 def split_manifest(cfg: Config, paths: ProjectPaths) -> dict[str, Any]:
     import pandas as pd
 
-    if cfg.data.dataset == "chexpert":
-        from mediscan.data.chexpert import chexpert_manifest
+    from mediscan.data.sources import manifest as sources_manifest
 
-        return chexpert_manifest(cfg, paths)
     names = [cfg.data.train_csv, cfg.data.val_csv, cfg.data.test_csv]
     out: dict[str, Any] = {
         "split": cfg.data.split,
         "uncertain_policy": cfg.data.uncertain_policy,
+        "parent_blank_policy": cfg.data.parent_blank_policy,
         "limit": cfg.data.limit,
+        # md5 MIMIC strict_v2 — ключ порівнюваності ранів і промоушну (val/test завжди звідси, крім претрейну)
         "md5": files_md5(paths.splits_root, names),
+        "sources": sources_manifest(cfg, paths),
+        "val_source": cfg.data.val_source,
         "files": {},
     }
     for n in names:
@@ -171,7 +173,7 @@ def run_experiment(cfg: Config, final: bool = False, promote: bool = True) -> Pa
     from mediscan.evaluation.rescore import try_consistent
 
     cons = {}
-    if cfg.data.dataset == "mimic":
+    if cfg.data.val_source == "mimic":
         cons = try_consistent(labels, probs, val_df["subject_id"], val_df["study_id"], paths.raw(CHEXPERT_CSV)) or {}
     cons_line = (
         f"Val macro AUROC (14) consistent (без порожніх батьків): {cons['macro_14_consistent']:.4f} | "
@@ -234,8 +236,8 @@ def run_experiment(cfg: Config, final: bool = False, promote: bool = True) -> Pa
 
     if smoke:
         log.info("Smoke-ран: промоушн пропущено")
-    elif cfg.data.dataset != "mimic":
-        log.info("Претрейн на %s: val не порівнюваний з MIMIC, промоушн пропущено", cfg.data.dataset)
+    elif cfg.data.val_source != "mimic":
+        log.info("Val = %s (претрейн): не порівнюваний з MIMIC, промоушн пропущено", cfg.data.val_source)
     elif promote:
         maybe_promote(
             str(run_dir),

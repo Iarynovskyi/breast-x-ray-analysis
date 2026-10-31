@@ -1,0 +1,20 @@
+# Донавчання ConvNeXt-V2-Tiny на MIMIC з CheXpert-претрейну — як run_050 («slow»): бекбон LR x0.15 (1.5e-5),
+# 6 епох (1 linear probing), EMA, gamma_neg 2, drop_path 0.3, Platt; train = val = MIMIC strict_v2.
+# ОБОВ'ЯЗКОВО: model.init_from=runs/run_NNN_convnextv2_tiny_chexpert_pre/best.pth (перевіряється до створення теки рану).
+# Batch / VRAM: 16 x 4 = 64, як run_050 (оцінка ~3–4 ГБ на 8 ГБ).
+# Час (оцінка від run_050: LP 5.1 хв + 15.8 хв/епоха, x0.6; MIMIC-завантаження ~97 img/s при 4 воркерах може обмежити):
+#   LP ~3–4 хв + ~10–11 хв/епоха x 5 ≈ 55 хв – 1 год 10 хв.
+defaults: [experiment/mimic_finetune_from_chexpert, model/convnextv2_tiny]
+experiment:
+  tag: ft_chexpert
+  description: convnextv2_tiny, init from CheXpert pretrain, run_050 recipe (bb LR x0.15, 6 epochs)
+model:
+  backbone_lr_mult: 0.15
+  drop_path_rate: 0.3
+  init_from: runs/SET_ME_convnextv2_tiny_chexpert_pre/best.pth
+train:
+  epochs: 6
+  batch_size: 16
+  accum_steps: 4
+  warmup_epochs: 1
+  patience: 4

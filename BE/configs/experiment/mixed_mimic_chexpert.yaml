@@ -1,0 +1,20 @@
+# Змішаний train MIMIC + CheXpert, val/test = MIMIC strict_v2 (порівнюваний з run_041 / ens_002). Рецепт run_046 + Platt.
+#   mediscan data prep-chexpert
+#   mediscan train experiment=mixed_mimic_chexpert --no-promote
+# Семплінг: 50% MIMIC / 50% CheXpert у кожному батчі в середньому (WeightedRandomSampler з поверненням), щоб 181k
+# знімків CheXpert не задавили цільовий домен; епоха = 88 742 знімки (2x MIMIC train), тобто ~1 прохід по MIMIC
+# і ~0.25 по CheXpert за епоху.
+# Час: ~2x MIMIC-епохи ≈ 28–30 хв/епоха; 8 епох ≈ 4 год.
+defaults: [experiment/cs046_base, data/chexpert_small]
+experiment:
+  tag: mixed_chx
+  description: run_046 recipe, train MIMIC+CheXpert (50/50 sampling), val MIMIC
+data:
+  sources: [mimic, chexpert]
+  val_source: mimic
+  source_weights:
+    mimic: 0.5
+    chexpert: 0.5
+  samples_per_epoch: 88742
+train:
+  epochs: 8

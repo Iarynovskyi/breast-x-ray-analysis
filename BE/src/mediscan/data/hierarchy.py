@@ -63,30 +63,47 @@ def blank_parent_mask(
 ) -> np.ndarray:
     """bool [N, C]: клітинка батька, яка в сирих даних NaN, а в поточних мітках 0, при будь-якій дитині = 1."""
     raw = load_raw_parents() if raw is None else raw
+    rp = _raw_parent_values(subject_ids, study_ids, raw)
+    return mask_from_parent_nan(labels, {p: rp[p].isna().to_numpy() for p in PARENT_CHILDREN}, label_names)
+
+
+def mask_from_parent_nan(labels: np.ndarray, parent_nan: dict[str, np.ndarray], label_names=LABELS) -> np.ndarray:
+    """Спільне ядро: parent_nan[батько] — bool [N], чи батько був NaN у СИРИХ мітках джерела
+    (MIMIC — сирий chexpert.csv.gz; CheXpert — його власний CSV, де NaN збережено)."""
     names = list(label_names)
     labels = np.asarray(labels)
-    rp = _raw_parent_values(subject_ids, study_ids, raw)
     mask = np.zeros(labels.shape, dtype=bool)
     for parent, children in PARENT_CHILDREN.items():
-        if parent not in names:
+        if parent not in names or parent not in parent_nan:
             continue
         pi = names.index(parent)
         child_pos = np.zeros(len(labels), dtype=bool)
         for ch in children:
             if ch in names:
                 child_pos |= labels[:, names.index(ch)] == 1
-        mask[:, pi] = child_pos & rp[parent].isna().to_numpy() & (labels[:, pi] == 0)
+        mask[:, pi] = child_pos & np.asarray(parent_nan[parent], dtype=bool) & (labels[:, pi] == 0)
     return mask
 
 
-def apply_parent_policy(df: pd.DataFrame, policy: str, raw: pd.DataFrame | None = None) -> tuple[pd.DataFrame, dict]:
-    """Застосовує політику до DataFrame сплітy (мітки вже NaN->0). Повертає (df, статистика змін)."""
+def apply_parent_policy(
+    df: pd.DataFrame,
+    policy: str,
+    raw: pd.DataFrame | None = None,
+    parent_nan: dict[str, np.ndarray] | None = None,
+) -> tuple[pd.DataFrame, dict]:
+    """Застосовує політику до DataFrame сплітy (мітки вже NaN->0). Повертає (df, статистика змін).
+
+    parent_nan (CheXpert): NaN батьків із власного CSV джерела; інакше — сирий chexpert MIMIC (raw).
+    """
     if policy not in POLICIES:
         raise ValueError(f"data.parent_blank_policy: {policy!r}; доступні {POLICIES}")
     if policy == "zero":
         return df, {}
     names = list(LABELS)
-    mask = blank_parent_mask(df[names].to_numpy(), df["subject_id"], df["study_id"], raw)
+    if parent_nan is not None:
+        mask = mask_from_parent_nan(df[names].to_numpy(), parent_nan)
+    else:
+        mask = blank_parent_mask(df[names].to_numpy(), df["subject_id"], df["study_id"], raw)
     df = df.copy()
     new = -1.0 if policy == "ignore" else 1.0
     stats = {}

@@ -29,6 +29,9 @@ DEFAULT_SETTINGS = {
     "cam_method": "gradcam",
     "nlp": True,
     "cors_origin_regex": r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+    "threshold_method": "f1",  # youden | f1 | spec90 (набір з champion.json -> thresholds_sets)
+    "strip_comparisons": True,  # вирізати зі звіту порівняння з попереднім знімком і «___»
+    "report_consistency": True,  # вирізати речення, що стверджують клас з level = unlikely
 }
 
 
@@ -53,7 +56,12 @@ def create_app(service: MediScanService | None = None, settings: dict | None = N
             from mediscan.utils.device import get_device
 
             state["service"] = MediScanService.from_champion(
-                get_device(settings["device"]), use_nlp=settings["nlp"], cam_method=settings["cam_method"]
+                get_device(settings["device"]),
+                use_nlp=settings["nlp"],
+                cam_method=settings["cam_method"],
+                threshold_method=settings["threshold_method"],
+                strip_comparisons=settings["strip_comparisons"],
+                report_consistency=settings["report_consistency"],
             )
         yield
 

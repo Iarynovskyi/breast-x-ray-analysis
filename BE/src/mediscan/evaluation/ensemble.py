@@ -101,6 +101,7 @@ def create_ensemble(
     n_boot: int = 1000,
     runs_root: Path | None = None,
 ) -> Path:
+    from mediscan.data.preprocess import spec_from_run
     from mediscan.evaluation.calibration import apply_calibration, apply_temperature, calibrate
     from mediscan.evaluation.compare import compare_predictions, comparison_summary
     from mediscan.evaluation.metrics import bootstrap_auroc_ci, masked_macro_weighted_auroc
@@ -130,6 +131,7 @@ def create_ensemble(
                 "weights": _rel(str(w)) if w.exists() else None,
                 "weights_md5": file_md5(w) if w.exists() else None,
                 "val_macro_14": round(macro, 4),
+                "preprocess": spec_from_run(d).to_dict(),  # кожен член — зі своїм img_size / CLAHE
             }
         )
     _write_json(

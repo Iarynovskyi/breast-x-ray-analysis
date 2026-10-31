@@ -1,0 +1,22 @@
+# Претрейн ConvNeXt-V2-Tiny на CheXpert — рецепт як у chexpert_pretrain_convnext_small (run_048):
+# EMA 0.999, бекбон LR x0.3 (3e-5), ASL gamma_neg 2, drop_path 0.3, Platt, 5 епох (1 linear probing), patience 2.
+# Train = chexpert_train, val = chexpert_val (early stopping); test MIMIC не чіпається; ран не промоутиться.
+# Мета — різнорідний член ансамблю з CheXpert-претрейном (convnext_small: 049/050/052 корельовані).
+# Batch / VRAM (8 ГБ): bs 16 x accum 4 = ефективний 64, як у run_048. ConvNeXt-V2-Tiny (~28M параметрів) вже тренувався
+#   на цій карті з bs 32 @256 (run_037), тож bs 16 — з запасом (оцінка ~3–4 ГБ). Перевірити, коли GPU вільна:
+#   mediscan probe-vram experiment=chexpert_pretrain_convnextv2_tiny --batch-sizes 16,32
+# Час (оцінка від run_048: LP 17.6 хв + 62 хв/епоха, ConvNeXt-V2-Tiny ≈ 0.6x): LP ~11 хв + ~37–40 хв/епоха x 4
+#   ≈ 2 год 40 хв – 3 год.
+defaults: [experiment/chexpert_pretrain_convnext_small, model/convnextv2_tiny]
+experiment:
+  tag: chexpert_pre
+  description: convnextv2_tiny pretrain on CheXpert-v1.0-small (run_048 recipe, 5 epochs)
+model:
+  backbone_lr_mult: 0.3
+  drop_path_rate: 0.3
+train:
+  epochs: 5
+  batch_size: 16
+  accum_steps: 4
+  warmup_epochs: 1
+  patience: 2

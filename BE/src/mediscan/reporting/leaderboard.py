@@ -3,6 +3,11 @@
 best_val_macro рахувався кожним раном під час тренування; для ранів <= run_037 це val на частково
 U-Ones мітках (label_regime = u_ones_contaminated), тож їх не можна напряму порівнювати з новими.
 test_macro показується лише там, де ран сам його порахував (історично); нові рани — лише з --final.
+
+Узагальнення (28.10): chexpert_val_macro / chexpert_rad_macro / domains_common_mean — з <run_dir>/domains.json
+(mediscan eval-domains), robust_mean_drop — середнє падіння macro AUROC з <run_dir>/robustness.json
+(mediscan robustness); chexpert_seen = модель бачила CheXpert train (тоді CheXpert — не повністю зовнішній домен).
+Фінальну модель для застосунку обирають не лише за best_val_macro (див. README, «Вибір фінальної моделі»).
 """
 
 from __future__ import annotations
@@ -28,6 +33,11 @@ FIELDS = [
     "split_md5_val",
     "best_val_macro",
     "val_macro_consistent",
+    "chexpert_val_macro",
+    "chexpert_rad_macro",
+    "domains_common_mean",
+    "chexpert_seen",
+    "robust_mean_drop",
     "best_epoch",
     "epochs",
     "test_macro",
@@ -88,6 +98,7 @@ def collect_runs(runs_root: Path) -> list[dict]:
                     "weights_available": bool(members) and all(x.get("weights") for x in members),
                     "report": (d / "report.html").exists(),
                     "note": "члени: " + ", ".join(x["run"] for x in members),
+                    **generalization_columns(d),
                 }
             )
             continue
@@ -110,9 +121,37 @@ def collect_runs(runs_root: Path) -> list[dict]:
                 "weights_available": (d / "best.pth").exists(),
                 "report": (d / "report.html").exists(),
                 "note": "smoke" if m.get("smoke") else "",
+                **generalization_columns(d),
             }
         )
     return rows
+
+
+def generalization_columns(d: Path) -> dict:
+    """Колонки узагальнення з domains.json і robustness.json рану ("" — ще не пораховано)."""
+    from mediscan.evaluation.domains import load_domains
+    from mediscan.evaluation.robustness import load_robustness
+
+    out = dict.fromkeys(
+        ("chexpert_val_macro", "chexpert_rad_macro", "domains_common_mean", "chexpert_seen", "robust_mean_drop"), ""
+    )
+    dom = load_domains(d)
+    if dom:
+        ds = dom.get("domains") or {}
+
+        def mac(name):
+            v = (ds.get(name) or {}).get("macro")
+            return "" if v is None else round(float(v), 4)
+
+        out["chexpert_val_macro"] = mac("chexpert_val")
+        out["chexpert_rad_macro"] = mac("chexpert_valid_radiologist")
+        common = [x.get("macro_common") for x in ds.values() if x.get("macro_common") is not None]
+        out["domains_common_mean"] = round(float(np.mean(common)), 4) if common else ""
+        out["chexpert_seen"] = bool(dom.get("chexpert_exposure"))
+    rob = load_robustness(d)
+    if rob and rob.get("mean_drop") is not None:
+        out["robust_mean_drop"] = round(float(rob["mean_drop"]), 4)
+    return out
 
 
 def _consistent(d: Path, m: dict, runs_root: Path):
@@ -214,6 +253,10 @@ white-space:nowrap}}th{{background:var(--s2);color:var(--t2);text-align:left}}p{
 <body><main><h1>Лідерборд ранів</h1>
 <p>Не публікувати (метрики похідні від MIMIC-CXR). best_val_macro для ранів ≤ run_037 пораховано на частково
 U-Ones мітках — порівнювати лише в межах одного label_regime.</p>
+<p>Узагальнення: chexpert_val_macro / chexpert_rad_macro — macro AUROC на CheXpert val (лейблер) і valid (радіологи,
+лише класи з ≥ 10 позитивів і негативів); domains_common_mean — середнє macro по спільних класах трьох доменів;
+chexpert_seen = True — модель бачила CheXpert train (той самий домен, не повністю зовнішній); robust_mean_drop —
+середнє падіння macro AUROC на MIMIC val із синтетичними фото-спотвореннями (менше = стійкіше).</p>
 <img src="{_b64(fig)}" alt="Історія ранів"><h2>Одиночні рани</h2><div class="w"><table><thead><tr>{head}</tr></thead>
 <tbody>{body}</tbody></table></div>{ens_html}</main></body></html>"""
     out_html = runs_root / "leaderboard.html"

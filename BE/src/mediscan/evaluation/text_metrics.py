@@ -114,25 +114,36 @@ UNCERTAIN = re.compile(
 )
 
 
+def _clause_value(s: str, pats: list[str]) -> float:
+    """Один фрагмент (уже в нижньому регістрі): 1 — стверджено, -1 — невизначено, 0 — заперечено / не згадано.
+
+    Перший збіг без заперечення у вікні 60 символів перед ним вирішує: -1, якщо у фрагменті є маркер
+    невизначеності, інакше 1.
+    """
+    for p in pats:
+        m = re.search(p, s)
+        if not m:
+            continue
+        if NEGATION.search(s[max(0, m.start() - 60) : m.start()]):
+            continue
+        return -1.0 if UNCERTAIN.search(s) else 1.0
+    return 0.0
+
+
+def mention_labels(text: str) -> dict[str, float]:
+    """Згадки 13 класів із PATTERNS (без No Finding): 1, якщо хоч один фрагмент стверджує; інакше -1, якщо хоч
+    один невизначений; інакше 0. Фрагменти — по «.», «;» і новому рядку (як у label_report)."""
+    clauses = [s.strip() for s in re.split(r"[.\n;]", text.lower()) if s.strip()]
+    out: dict[str, float] = {}
+    for name, pats in PATTERNS.items():
+        vals = [_clause_value(s, pats) for s in clauses]
+        out[name] = 1.0 if 1.0 in vals else (-1.0 if -1.0 in vals else 0.0)
+    return out
+
+
 def label_report(text: str) -> dict[str, float]:
     """Мітки 13 патологій + No Finding з тексту: 1 / 0 (заперечено або не згадано) / -1 (невизначено)."""
-    out: dict[str, float] = {}
-    sentences = [s.strip() for s in re.split(r"[.\n;]", text.lower()) if s.strip()]
-    for name, pats in PATTERNS.items():
-        val = 0.0
-        for s in sentences:
-            for p in pats:
-                m = re.search(p, s)
-                if not m:
-                    continue
-                window = s[max(0, m.start() - 60) : m.start()]
-                if NEGATION.search(window):
-                    continue
-                val = -1.0 if UNCERTAIN.search(s) and val != 1.0 else 1.0
-                break
-            if val == 1.0:
-                break
-        out[name] = val
+    out = mention_labels(text)
     pathologies = [k for k in LABELS if k not in ("No Finding", "Support Devices")]
     out["No Finding"] = 1.0 if all(out[k] == 0.0 for k in pathologies) else 0.0
     return {k: out[k] for k in LABELS}

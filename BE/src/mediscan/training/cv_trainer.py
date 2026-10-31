@@ -29,7 +29,6 @@ from tqdm import tqdm
 from mediscan.config import Config
 from mediscan.constants import LABELS
 from mediscan.data.dataset import MIMICDataset
-from mediscan.data.labels import load_labels
 from mediscan.data.transforms import get_transforms
 from mediscan.evaluation.metrics import masked_auroc_per_class
 from mediscan.models.classifier import MIMICModel
@@ -58,46 +57,25 @@ def build_transforms(cfg: Config, is_train: bool):
         img_size=cfg.data.img_size,
         clahe_clip_train=cfg.data.clahe_clip_train,
         clahe_clip_eval=cfg.data.clahe_clip_eval,
+        aug_profile=cfg.data.aug_profile,
+        aug_photo_p=cfg.data.aug_photo_p,
     )
 
 
 def load_split(cfg: Config, paths: ProjectPaths, split: str):
-    """Спліт з мітками NaN->0. Для train — політики невизначених і «порожнього батька»; val/test — без змін
-    (оцінка завжди U-Ignore і на тих самих мітках, що в усіх ранах)."""
-    if cfg.data.dataset == "chexpert":
-        from mediscan.data.chexpert import load_chexpert_split
+    """Спліт з мітками NaN->0 (data/sources.py). Train — data.sources (одне або кілька джерел) з політиками
+    невизначених і «порожнього батька»; val/test — data.val_source (дефолт MIMIC strict_v2) без змін:
+    оцінка завжди U-Ignore і на тих самих мітках, що в усіх ранах."""
+    from mediscan.data.sources import load_sources
 
-        df = load_labels(load_chexpert_split(paths, split, cfg.data.chexpert_val_frac, cfg.runtime.seed))
-    else:
-        name = {"train": cfg.data.train_csv, "val": cfg.data.val_csv, "test": cfg.data.test_csv}[split]
-        df = load_labels(str(paths.split(name)))
-    if cfg.data.limit:
-        df = df.head(cfg.data.limit).copy()
-    if split == "train":
-        from mediscan.data.hierarchy import apply_parent_policy
-        from mediscan.data.labels import apply_uncertain_policy
-
-        # спершу невизначені, потім батьки: інакше «ignore» батька (-1) перетворився б політикою ones/zeros
-        df, ust = apply_uncertain_policy(df, cfg.data.uncertain_policy, cfg.data.uncertain_map)
-        if ust:
-            log.info("Невизначені (train, %s): %s", cfg.data.uncertain_policy, ust)
-        if cfg.data.parent_blank_policy != "zero":
-            from mediscan.data.hierarchy import load_raw_parents
-            from mediscan.data.mimic import CHEXPERT_CSV
-
-            raw = load_raw_parents(paths.raw(CHEXPERT_CSV))
-            df, pst = apply_parent_policy(df, cfg.data.parent_blank_policy, raw)
-            log.info("Порожній батько при позитивній дитині (train, %s): %s", cfg.data.parent_blank_policy, pst)
-    return df
+    return load_sources(cfg, paths, split)
 
 
 def images_root(cfg: Config, paths: ProjectPaths) -> str:
-    """Корінь, відносно якого jpg_path: MIMIC files/ або тека CheXpert-v1.0-small."""
-    if cfg.data.dataset == "chexpert":
-        from mediscan.data.chexpert import chexpert_dir
+    """Корінь знімків val/test-джерела (запасний: кожен рядок має власний `_images_root`)."""
+    from mediscan.data.sources import source_images_root
 
-        return str(chexpert_dir(paths))
-    return str(paths.images_root)
+    return source_images_root(paths, cfg.data.val_source)
 
 
 def build_model(cfg: Config, pretrained: bool | None = None, init: bool = False) -> MIMICModel:
@@ -154,6 +132,10 @@ def resolved_hparams(cfg: Config) -> dict[str, Any]:
         "init_from": m.init_from,
         "early_stop_patience": t.patience,
         "img_size": cfg.data.img_size,
+        "train_sources": list(cfg.data.sources),
+        "val_source": cfg.data.val_source,
+        "source_weights": dict(cfg.data.source_weights) or None,
+        "samples_per_epoch": cfg.data.samples_per_epoch,
         "is_xrv": m.arch == "xrv_densenet121",
         "limit": cfg.data.limit,
         "ema": t.ema,
@@ -163,11 +145,12 @@ def resolved_hparams(cfg: Config) -> dict[str, Any]:
     }
 
 
-def _loader(ds, batch_size, shuffle, num_workers, prefetch):
+def _loader(ds, batch_size, shuffle, num_workers, prefetch, sampler=None):
     return DataLoader(
         ds,
         batch_size=batch_size,
-        shuffle=shuffle,
+        shuffle=shuffle and sampler is None,
+        sampler=sampler,
         num_workers=num_workers,
         pin_memory=True,
         persistent_workers=num_workers > 0,
@@ -238,7 +221,22 @@ def train_cv(cfg: Config, paths: ProjectPaths, run_dir: Path, final: bool = Fals
     train_ds = MIMICDataset(train_df, image_dir=images_root(cfg, paths), transform=build_transforms(cfg, True))
     val_ds = MIMICDataset(val_df, image_dir=images_root(cfg, paths), transform=build_transforms(cfg, False))
     nw = cfg.runtime.num_workers
-    train_loader = _loader(train_ds, t.batch_size, True, nw, 2)
+    from mediscan.data.sources import sample_weights
+
+    sw = sample_weights(train_df, cfg.data.source_weights)
+    sampler = None
+    if sw is not None:
+        from torch.utils.data import WeightedRandomSampler
+
+        n = cfg.data.samples_per_epoch or len(train_df)
+        sampler = WeightedRandomSampler(
+            torch.tensor(sw.copy()),
+            num_samples=n,
+            replacement=True,
+            generator=torch.Generator().manual_seed(cfg.runtime.seed),
+        )
+        log.info("Семплінг джерел %s: %d знімків на епоху", cfg.data.source_weights, n)
+    train_loader = _loader(train_ds, t.batch_size, True, nw, 2, sampler=sampler)
     val_loader = _loader(val_ds, t.batch_size, False, nw, 4)
     log.info("Дані: train %d, val %d | модель %s | device %s", len(train_ds), len(val_ds), m.arch, device)
 

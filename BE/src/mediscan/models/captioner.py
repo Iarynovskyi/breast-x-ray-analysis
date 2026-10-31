@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections import Counter
 from pathlib import Path
 
@@ -35,6 +36,42 @@ def detokenize(words: list[str]) -> str:
     sentences = raw.split(". ")
     text = ".\n".join(s.capitalize() for s in sentences if s)
     return text if text.endswith(".") else text + "."
+
+
+# Пост-обробка звіту (29.10, api.strip_comparisons). Модель навчена на звітах MIMIC, де багато речень
+# порівнюють з попереднім знімком («As compared to the previous radiograph…», «Compared to ___…»); у застосунку
+# попереднього знімка немає, тож такі речення — вигадка. «___» — анонімізовані дати/імена/час MIMIC.
+# Вирізаються ЦІЛІ речення: частина з них несе знахідку («…, the effusion has increased»), але без опори на
+# попередній знімок вона однаково некоректна.
+_COMPARISON_RE = re.compile(
+    r"\b(compar(?:e|ed|es|ing|ison|isons|able)|previous(?:ly)?|prior(?:s)?|interval(?:ly)?|since|earlier)\b",
+    re.IGNORECASE,
+)
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+_ABBREV_END_RE = re.compile(r"\b(dr|mr|mrs|ms|vs|approx|e\.g|i\.e)\.$", re.IGNORECASE)
+
+
+def split_sentences(text: str) -> list[str]:
+    """Речення звіту (крапка + пробіл/новий рядок), без розрізання після «Dr.», «approx.» тощо."""
+    out: list[str] = []
+    for part in (s.strip() for s in _SENTENCE_SPLIT_RE.split(text or "")):
+        if not part:
+            continue
+        if out and _ABBREV_END_RE.search(out[-1]):
+            out[-1] = f"{out[-1]} {part}"
+        else:
+            out.append(part)
+    return out
+
+
+def is_comparison_sentence(sentence: str) -> bool:
+    return "___" in sentence or bool(_COMPARISON_RE.search(sentence))
+
+
+def strip_comparisons(text: str) -> str:
+    """Прибрати речення-порівняння з попереднім знімком і речення з «___». Може повернути порожній рядок."""
+    kept = [s for s in split_sentences(text) if not is_comparison_sentence(s)]
+    return "\n".join(kept)
 
 
 class Vocabulary:

@@ -6,9 +6,11 @@
 2. **NLP** — генерація радіологічного звіту (LSTM-декодер, кондиціонований на ознаках і ймовірностях CV).
 3. **API** — FastAPI (`mediscan serve`) для демо-фронтенду `../FE`.
 
-Поточний чемпіон (з 26.10.2026): `convnext_small` (run_041: EMA, бекбон LR ×0.3), **val macro AUROC 0.8003**, core-12 0.7886
-на 14 класах (власний hold-out, відновлені мітки, -1 маскується). Це AUROC, а не accuracy. Попередній — run_039 (0.7942);
-парний Δ +0.0061 [+0.0039, +0.0083]. Деталі — `docs/experiments.md`.
+Поточний чемпіон (з 28.10.2026): `convnext_small` run_055 — претрейн на CheXpert-v1.0-small 8 епох (run_054) і
+донавчання на MIMIC, **val macro AUROC 0.8123**, core-12 0.8016 на 14 класах (власний hold-out, відновлені мітки,
+-1 маскується). Це AUROC, а не accuracy. Попередній — run_049 (0.8107); ансамбль 049+050+052+047 — 0.8140.
+Деталі — `docs/experiments.md`, розділи 2e–2f. **Фінальну модель для застосунку обирають не лише за MIMIC val** —
+див. розділ 5a.
 
 ---
 
@@ -66,6 +68,7 @@ mediscan report --run run_039                    # -> runs/<ран>/report.html 
 mediscan report leaderboard                      # -> runs/index.csv, runs/leaderboard.html
 mediscan eval --split val                        # детальні метрики чемпіона з bootstrap CI
 mediscan thresholds --champion                   # пороги Youden на val -> champion.json
+mediscan thresholds --champion --method all      # youden + f1 + spec90 -> champion.json thresholds_sets (+ таблиця)
 mediscan promote run_039                         # зробити ран чемпіоном (автоматично — лише при кращому val)
 mediscan predict path\to\x.jpg --cam out\        # передбачення чемпіона + Grad-CAM
 mediscan caption path\to\x.jpg                   # текстовий звіт (NLP, greedy)
@@ -83,8 +86,14 @@ mediscan eval-nlp --run nlp_<...>                # BLEU-1..4, ROUGE-L, METEOR, �
 mediscan eval-nlp --run models/nlp --decoding beam --beam-size 3 [--max-len 160] [--out f.json]
 mediscan train-nlp --decoder attn --cache-features   # LSTM з увагою по карті 8x8 (кеш карти float16: ~4.5 ГБ)
 mediscan data parents                            # «порожній батько при позитивній дитині»: NaN vs явний 0 у сирому chexpert
+mediscan data chexpert-labelers                  # CheXpert labeler vs CheXbert: 1 / -1 / NaN по класах
+mediscan data prep-chexpert [--labels chexbert]  # CheXpert -> 256 px + спліти chexpert_v1 (CPU)
 mediscan rescore --all                           # macro_14 + macro_14_consistent з predictions_val.npz -> runs/_rescore/
 mediscan probe-vram experiment=densenet121_ema --batch-sizes 8,16   # пікова VRAM кроку (лише коли GPU вільна)
+mediscan eval-domains --run run_055              # MIMIC val + CheXpert val + CheXpert valid (радіологи) -> domains.json
+mediscan robustness --run ens_004                # MIMIC val з фото-спотвореннями: падіння macro AUROC -> robustness.json
+mediscan train-view-detector [--device cpu]      # детектор «фронтальний CXR / ні» для захисту входу API (~10 хв на CPU)
+mediscan train experiment=cs_photoaug_ft055      # донавчання з train-аугментаціями «фото з телефона» (data.aug_profile)
 ```
 
 **Калібрування.** Після тренування (`train.temperature`, дефолт з 26.10 — `platt`) ймовірності калібруються на val:
@@ -122,20 +131,57 @@ mediscan report --run run_041 --vs run_039           # звіт лише на va
 Через недетермінованість cuDNN і порядок батчів новий ран може відрізнятись на кілька тисячних.
 Попередній чемпіон run_037 (`convnextv2_tiny`, val 0.7804): `experiment=convnextv2_tiny_run037`, звіт `mediscan report --run run_037`.
 
-## 4a. Як підключити CheXpert (претрейн)
+## 4a. Як підключити CheXpert
 
-CheXpert-v1.0-small (Stanford AIMI, ~11 ГБ, окрема ліцензія — так само не комітити й не публікувати) завантажується вручну
-зі сторінки Stanford AIMI після реєстрації. Код нічого не качає.
+CheXpert-v1.0-small (Stanford AIMI, ~11 ГБ) завантажується вручну зі сторінки Stanford AIMI після прийняття Research
+Use Agreement: лише некомерційне дослідження, знімки й похідні зображення (зокрема Grad-CAM) не поширювати й не
+публікувати, у звіти назовні не класти. `data/` уже в `.gitignore`. Код нічого не качає.
 
-1. Розпакуй архів у `BE/data/raw/chexpert/`, щоб вийшло:
-   `BE/data/raw/chexpert/CheXpert-v1.0-small/{train.csv, valid.csv, train/patient00001/study1/view1_frontal.jpg, valid/...}`.
-   Інше місце — `paths.chexpert_root=D:/datasets/chexpert` або змінна `MEDISCAN_CHEXPERT_ROOT` (тека, що містить
-   `CheXpert-v1.0-small/`; або сама тека з `train.csv`).
-2. Перевір: `mediscan config experiment=chexpert_pretrain_convnext_small` (нічого не запускає).
-3. Претрейн: `mediscan train experiment=chexpert_pretrain_convnext_small` — лише фронтальні знімки, val — 5% пацієнтів
-   train.csv, test = valid.csv (лише `--final`); ран не промоутиться (val CheXpert не порівнюється з MIMIC).
-4. Донавчання на MIMIC: `mediscan train experiment=mimic_finetune_from_chexpert
-   model.init_from=runs/run_NNN_convnext_small_chexpert_pre/best.pth` (strict-завантаження тієї самої архітектури й голови).
+1. Розпакуй архів у `BE/data/raw/chexpert/` — або без внутрішньої теки (`data/raw/chexpert/{train.csv, valid.csv,
+   train/, valid/}`, як зараз), або з нею (`data/raw/chexpert/CheXpert-v1.0-small/...`); обидва варіанти підтримуються.
+   Опційно поклади туди ж `train_cheXbert.csv` (офіційні мітки CheXbert). Інше місце — `paths.chexpert_root=...`
+   або `MEDISCAN_CHEXPERT_ROOT`.
+2. Порівняти лейблери (нічого не пише): `mediscan data chexpert-labelers`.
+3. Препроцесинг (лише CPU, ~12–20 хв на 191k знімків при `--workers 8`; наявні файли пропускаються, можна перервати
+   й продовжити): `mediscan data prep-chexpert [--labels chexpert|chexbert] [--workers 8]`. Що робить:
+   - лише фронтальні знімки (191 027 з 64 534 пацієнтів; бокові 32 387 виключено);
+   - LongestMaxSize 256 + JPEG q95, як знімки MIMIC -> `data/interim/chexpert_256/` (`paths.chexpert_images_root`);
+   - `data/processed/splits/chexpert_v1/`: `chexpert_train.csv` / `chexpert_val.csv` (за пацієнтами ~95/5, seed 42,
+     val лише для early stopping претрейну), `chexpert_valid_radiologist.csv` (офіційний valid, 202 фронтальні,
+     мітки радіологів — лише для зовнішньої оцінки), `manifest.json`. Колонки як у `strict_*.csv`;
+     `subject_id` = `chx_00001` (не перетинається з MIMIC); мітки сирі (NaN збережено для `parent_blank_policy`).
+4. Джерела в конфігу: `data.sources` (train: `[mimic]`, `[chexpert]` або `[mimic, chexpert]`), `data.val_source`
+   (val/test, **завжди `mimic`**, крім претрейну), `data.source_weights` + `data.samples_per_epoch` (семплінг джерел).
+   Політики `uncertain_policy` і `parent_blank_policy` діють на обидва джерела.
+5. Рани:
+   - претрейн: `mediscan train experiment=chexpert_pretrain_convnext_small --no-promote` (val = chexpert_val);
+   - донавчання: `mediscan train experiment=mimic_finetune_from_chexpert model.init_from=runs/run_NNN_..._chexpert_pre/best.pth`;
+   - змішаний: `mediscan train experiment=mixed_mimic_chexpert --no-promote` (MIMIC + CheXpert 50/50, val MIMIC).
+
+**num_workers.** Замір DataLoader (CPU, train-трансформи, bs 16; паралельно йшло GPU-тренування):
+MIMIC 31 / 58 / 97 / 139 img/s при 0 / 2 / 4 / 6 воркерах, CheXpert-256 — 366 / 690 / 1195 / 1618 img/s.
+Тренування convnext_small @256 споживає ~46–51 img/s (run_046), тож при `num_workers=2` MIMIC (частина знімків —
+великі оригінали) майже впирається в завантаження. Рекомендація: `runtime.num_workers=4` (старт воркерів ~17 с
+раз на ран, `persistent_workers`), 6 — якщо вистачає commit charge (pagefile 48 ГБ); CheXpert-256 не є вузьким місцем.
+
+## 5a. Вибір фінальної моделі для застосунку
+
+Застосунок отримуватиме знімки з будь-якої лікарні — експорт JPG/PNG або навіть фото екрана чи плівки. MIMIC val
+вимірює лише якість «у своєму домені» (та сама лікарня, той самий лейблер, ті самі 256-px JPEG), тому фінальна
+модель обирається за кількома осями одночасно:
+
+1. **MIMIC val** (macro-14 з CI, `compare` парно) — основна, але не єдина метрика;
+2. **інші домени** (`mediscan eval-domains`): CheXpert val (лейблер) і CheXpert valid з мітками радіологів (202 знімки,
+   лише класи з ≥ 10 позитивів і негативів), macro по спільних класах. Для моделей з CheXpert-претрейном це **не повністю
+   зовнішній домен** (та сама лікарня, пацієнти не перетинаються) — `domains.json` це позначає;
+3. **стійкість** (`mediscan robustness`): середнє падіння macro AUROC на MIMIC val із синтетичними спотвореннями
+   (перспектива, розмиття, JPEG, гамма/контраст, шум, поворот, обрізання, низька роздільність, муар).
+
+Правило: з кандидатів, що не значуще гірші за найкращого на MIMIC val (CI парного Δ містить 0 або вище), беремо того,
+хто кращий на доменах CheXpert і має менше падіння в robustness; ансамбль — лише якщо виграш перевищує його вартість
+(у N разів повільніший інференс). `mediscan compare A B` показує всі три осі, `mediscan report leaderboard` — колонки
+`chexpert_val_macro`, `chexpert_rad_macro`, `domains_common_mean`, `chexpert_seen`, `robust_mean_drop`.
+Обмеження: повністю зовнішнього датасету немає, синтетичні спотворення ≠ справжні фото (`docs/experiments.md`, 2f).
 
 ## 5. API
 
@@ -144,6 +190,26 @@ CheXpert-v1.0-small (Stanford AIMI, ~11 ГБ, окрема ліцензія — 
 `No Finding` вважається виявленим лише без жодної патології над порогом (Support Devices не заважає).
 Ймовірності відкалібровані на val, якщо відкалібрований чемпіон (`/api/health` -> `calibrated`, `calibration_method`);
 для ансамблю `/api/health` показує `kind: ensemble` і `members`.
+
+**Пороги і рівні (29.10).** `is_detected` рахується за набором порогів `api.threshold_method` у
+`configs/api.yaml` (`f1` — дефолт, `spec90` — найменше хибних тривог, `youden` — як раніше); набори — у
+`champion.json -> thresholds_sets` (`mediscan thresholds --champion --method all`). Кожен клас має ще
+`level`: `likely` (вище порогів і f1, і spec90), `possible` (вище лише нижчого з двох), `unlikely`; `null`, якщо наборів
+немає. `api.strip_comparisons: true` прибирає зі звіту речення-порівняння з попереднім знімком і речення з «___».
+Цифри — `docs/experiments.md`, розділ 2g.
+`api.report_consistency: true` прибирає речення звіту, що стверджують клас з `level = unlikely` (rule-based
+розмітник з `text_metrics`, заперечення не чіпаються). Усі вирізані речення — у `removed_sentences`
+(`[{sentence, reason: comparison|inconsistent, classes}]`). Оцінка: `mediscan eval-nlp --run nlp_... --consistency`
+(розділ 2h).
+
+**Захист входу (28.10, `api/input_guard.py`).** Передбачення не блокуються, але відповідь `/api/analyze` має ще три
+необов'язкові поля (старий FE їх ігнорує): `input_warnings` — `[{code, severity, message}]` (низька роздільність,
+темний/пересвічений, низький контраст, розмиття, кольорове зображення, не фронтальна проєкція / незвичне зображення);
+`ood_score` (0..1 або `null`) — max(ймовірність «не фронтальний CXR» від детектора проєкцій, нормована відстань фіч
+від розподілу фронтальних знімків); `unreliable` — `true`, якщо `ood_score ≥ 0.5` або є `severe`-попередження.
+Детектор — логістична голова на заморожених фічах чемпіона, тренована на CheXpert frontal vs lateral
+(`mediscan train-view-detector`, `runs/view_detector_*/view_detector.json`). API знаходить його за md5 ваг енкодера;
+після зміни чемпіона детектор треба перенавчити (інакше `ood_score: null`, евристики якості працюють і далі).
 
 ## 6. Розробка
 

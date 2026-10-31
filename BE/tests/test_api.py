@@ -38,11 +38,26 @@ def test_analyze_contract_unchanged(client, jpeg):
     r = client.post("/api/analyze", files={"file": ("x.jpg", jpeg, "image/jpeg")})
     assert r.status_code == 200
     j = r.json()
-    assert sorted(j) == ["global_report", "predictions", "status"] and j["status"] == "success"
+    # наявні поля FE не змінились; 28.10 ДОДАНО input_warnings / ood_score / unreliable (необов'язкові для FE)
+    # 29.10b ДОДАНО removed_sentences
+    assert sorted(j) == [
+        "global_report",
+        "input_warnings",
+        "ood_score",
+        "predictions",
+        "removed_sentences",
+        "status",
+        "unreliable",
+    ]
+    assert j["removed_sentences"] == []
+    assert j["status"] == "success"
     assert len(j["predictions"]) == 14
+    # 29.10 ДОДАНО level (null без наборів f1/spec90, як у цьому сервісі)
     assert all(
-        sorted(p) == ["id", "is_detected", "name_en", "name_uk", "probability", "threshold"] for p in j["predictions"]
+        sorted(p) == ["id", "is_detected", "level", "name_en", "name_uk", "probability", "threshold"]
+        for p in j["predictions"]
     )
+    assert all(p["level"] is None for p in j["predictions"])
     keys = [(p["is_detected"], p["probability"]) for p in j["predictions"]]
     assert keys == sorted(keys, reverse=True)  # виявлені зверху, далі за спаданням ймовірності
     # детермінованість (P1-0): той самий файл -> ті самі числа

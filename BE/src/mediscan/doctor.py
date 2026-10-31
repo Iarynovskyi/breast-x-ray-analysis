@@ -306,8 +306,11 @@ class Doctor:
             r1 = c.post("/api/analyze", files={"file": ("x.jpg", img, "image/jpeg")})
             r2 = c.post("/api/heatmap", files={"file": ("x.jpg", img, "image/jpeg")}, data={"disease_id": "1"})
         j = r1.json() if r1.status_code == 200 else {}
-        contract = sorted(j) == ["global_report", "predictions", "status"] and all(
-            sorted(p) == ["id", "is_detected", "name_en", "name_uk", "probability", "threshold"]
+        # контракт FE: наявні поля без змін; 28.10 додано необов'язкові input_warnings / ood_score / unreliable,
+        # 29.10 — level у кожному prediction
+        guard_fields = {"input_warnings", "ood_score", "unreliable", "removed_sentences"}
+        contract = set(j) - guard_fields == {"global_report", "predictions", "status"} and all(
+            sorted(set(p) - {"level"}) == ["id", "is_detected", "name_en", "name_uk", "probability", "threshold"]
             for p in j.get("predictions", [])
         )
         out = {
@@ -318,6 +321,9 @@ class Doctor:
             "heatmap_bytes": len(r2.content),
             "n_predictions": len(j.get("predictions", [])),
             "json_contract_ok": contract,
+            "input_warnings": j.get("input_warnings"),
+            "ood_score": j.get("ood_score"),
+            "unreliable": j.get("unreliable"),
         }
         if (
             r0.status_code != 200
@@ -334,9 +340,7 @@ class Doctor:
         import torch
         from torch.utils.data import DataLoader
 
-        from mediscan.data.dataset import MIMICDataset
         from mediscan.data.labels import load_labels
-        from mediscan.data.transforms import get_transforms
         from mediscan.evaluation.metrics import masked_macro_weighted_auroc
         from mediscan.models.registry import load_champion_model
         from mediscan.utils.device import get_device
@@ -344,23 +348,27 @@ class Doctor:
         device = get_device(self.device or "auto")
         model, info = load_champion_model(device)
         reference = self.reference if self.reference is not None else info.get("val_auroc")
-        is_xrv = info["arch"] == "xrv_densenet121"
+        from mediscan.data.preprocess import MultiSpecDataset, to_device
+        from mediscan.models.registry import champion_specs
+
+        specs = champion_specs(info)  # свій img_size для кожного члена (run_047 — 384 px)
         out: dict[str, Any] = {
             "arch": info["arch"],
             "run": info["run"],
             "device": str(device),
             "reference_val_auroc": reference,
+            "img_size": sorted({s.img_size for s in specs}),
             "tolerance": self.tolerance,
         }
         splits = ["val"] + (["test"] if self.final else [])
         for split in splits:
             df = load_labels(str(self.paths.split(f"strict_{split}.csv")))
-            ds = MIMICDataset(df, str(self.paths.images_root), get_transforms(False, is_xrv))
+            ds = MultiSpecDataset(df, str(self.paths.images_root), specs)
             dl = DataLoader(ds, batch_size=64, num_workers=self.num_workers)
             P, Y = [], []
             with torch.no_grad():
                 for x, y in dl:
-                    P.append(torch.sigmoid(model(x.to(device))).float().cpu().numpy())
+                    P.append(torch.sigmoid(model(to_device(x, device))).float().cpu().numpy())
                     Y.append(y.numpy())
             P, Y = np.vstack(P), np.vstack(Y)
             macro, weighted, pc = masked_macro_weighted_auroc(Y, P, list(LABELS))

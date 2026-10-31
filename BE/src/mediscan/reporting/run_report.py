@@ -630,6 +630,7 @@ def build_run_report(
         if "jpg_path" not in preds:
             log.warning("У predictions_val.npz немає jpg_path — Grad-CAM пропущено (перерахуй mediscan predict)")
         else:
+            from mediscan.data.preprocess import spec_from_run
             from mediscan.explain.gradcam import render_gallery
             from mediscan.utils.device import get_device
 
@@ -652,6 +653,7 @@ def build_run_report(
                 device,
                 method=cam_method,
                 is_xrv=(ens["members"][0]["arch"] if ens else arch) == "xrv_densenet121",
+                spec=spec_from_run(member0 if ens else run_dir),
             )
 
     test_block = None
