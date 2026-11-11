@@ -30,6 +30,8 @@
     mediscan data parents                                # «порожній батько при позитивній дитині» (NaN vs 0.0)
     mediscan data chexpert-labelers                      # CheXpert labeler vs CheXbert
     mediscan data prep-chexpert [--labels chexbert] [--limit N]   # CheXpert -> 256 px + спліти chexpert_v1
+    mediscan export-app [--out export/app_bundle]        # пакет моделі для окремого сервісу (ONNX/TorchScript/JSON)
+    mediscan export-golden [--out export/golden]         # еталонні відповіді API (локально, MIMIC DUA)
 
 Усі точки входу — під `if __name__ == "__main__"` / console script, тож DataLoader зі spawn на Windows працює.
 """
@@ -1105,6 +1107,43 @@ def report(
         typer.echo(str(e), err=True)
         raise typer.Exit(1) from e
     typer.echo(f"report.html -> {out['html']}\nreport.md -> {out['md']}")
+
+
+@app.command("export-app")
+def export_app_cmd(
+    out: str = typer.Option(None, help="Тека пакета (дефолт BE/export/app_bundle/; стара тека перезаписується)"),
+    n_check: int = typer.Option(3, help="Скільки знімків val для звірки ONNX / TorchScript з PyTorch"),
+    triage_boot: int = typer.Option(1000, help="Bootstrap-ресемплів пацієнтів для triage.json"),
+) -> None:
+    """Пакет моделі для окремого сервісу інференсу (CPU): ONNX + TorchScript + JSON-описи, без імпорту mediscan.
+
+    Береться те, що зараз обслуговує `mediscan serve`: champion.json, models/nlp/, configs/api.yaml."""
+    from mediscan.export.bundle import export_app
+
+    res = export_app(out, n_check=n_check, triage_boot=triage_boot)
+    c = res["check"]
+    typer.echo(f"-> {res['out']}  ({len(res['files'])} файлів)")
+    typer.echo(f"ONNX проти PyTorch, max |Δ|: {json.dumps(c['onnx_vs_pytorch'])}")
+    typer.echo(f"TorchScript проти PyTorch, max |Δ|: {json.dumps(c['torchscript_vs_pytorch'])}")
+    if "nlp" in c:
+        typer.echo(f"NLP: {json.dumps(c['nlp'])}")
+    typer.echo(f"triage: обрано {res['triage_selected']}")
+    typer.echo("Перевірка без mediscan: python scripts/bundle_smoke.py --bundle <тека> [--golden export/golden]")
+
+
+@app.command("export-golden")
+def export_golden_cmd(
+    out: str = typer.Option(None, help="Тека (дефолт BE/export/golden/; лише локально — MIMIC DUA)"),
+    device: str = typer.Option("cpu", help="cpu (дефолт, детерміновано) | cuda | auto"),
+    seed: int = typer.Option(2026, help="random_state вибору знімків val"),
+) -> None:
+    """Еталонні відповіді поточного API (TestClient, налаштування serve): 10 знімків val + 2 синтетичні."""
+    from mediscan.export.golden import export_golden
+
+    res = export_golden(out, device=device, seed=seed)
+    for it in res["items"]:
+        typer.echo(f"{it['id']:<22} {it['why']:<34} виявлено {it['n_detected']:>2}  unreliable={it['unreliable']}")
+    typer.echo(f"-> {res['out']} ({res['n']} входів, {res['device']})")
 
 
 @data_app.command("stats")

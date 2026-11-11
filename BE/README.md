@@ -114,6 +114,10 @@ mediscan benchmark --nlp-runs nlp_A,nlp_B --device cuda   # параметри, 
 mediscan compare-nlp nlp_A nlp_B [--samples nlp_samples.csv.gz]   # парний bootstrap Δ (A − B) по пацієнтах -> runs/_compare_nlp/
 mediscan train-nlp --decoder llm ... --init-from nlp_<...>      # продовжити LoRA-ран (новий цикл LR)
 mediscan promote-nlp nlp_<...>                                   # наявний ран -> models/nlp/ (API), без перетренування
+# етап A (11.11): пакет моделі для окремого застосунку (розділ 5b)
+mediscan export-app [--out export/app_bundle]                    # ONNX + TorchScript + JSON, CPU, ~3 хв
+mediscan export-golden [--out export/golden] [--device cpu]      # еталонні відповіді API (лише локально, MIMIC DUA)
+python scripts/bundle_smoke.py --bundle export/app_bundle [--golden export/golden]   # без mediscan: паритет з API
 ```
 
 **Швидкодія (02.11, `mediscan benchmark`).** Чемпіон run_059 (ConvNeXt-S, 256 px):
@@ -144,7 +148,8 @@ mediscan promote-nlp nlp_<...>                                   # наявни�
 B1 найкращий клінічно (CheXbert micro-14 0.455, 144 мс на звіт), B0 найшвидший (0.443, 39 мс), B2 0.38–0.43 при 1.2–1.6 с,
 B3 0.13. Доробки 03.11: B1 − B0 за macro-F1-14 +0.028 [+0.016, +0.040] (парний bootstrap); B1-both (F+I) проти моделі API
 micro-14 +0.017 [+0.009, +0.025]; Qwen +3 епохи 0.438; MedGemma-4B zero-shot на 31 парі official_test 0.367 (5 с на звіт).
-Нічого не промоутнуто: у `models/nlp` лишається модель F+I від 29.10; кандидат — `nlp_20261103_113544_convnext_small_transformer`.
+03.11 (15:58) у `models/nlp` промоутнуто B1-both (`nlp_20261103_113544_convnext_small_transformer`, F+I); test — розділ 2d
+звіту.
 `eval-nlp` пише поруч `nlp_samples*.csv.gz` (гіпотези, коди CheXbert, поприкладні RadGraph / BERTScore) — не комітити.
 
 Пакети: `pip install peft accelerate bitsandbytes`. Базові моделі качаються з HF (Apache-2.0 / MIT; MedGemma — gated,
@@ -293,6 +298,30 @@ ChestX-ray14 (розділ 4b), але лише 10 спільних класів
 Детектор — логістична голова на заморожених фічах чемпіона, тренована на CheXpert frontal vs lateral
 (`mediscan train-view-detector`, `runs/view_detector_*/view_detector.json`). API знаходить його за md5 ваг енкодера;
 після зміни чемпіона детектор треба перенавчити (інакше `ood_score: null`, евристики якості працюють і далі).
+
+## 5b. Пакет моделі для застосунку і еталонні відповіді (11.11)
+
+Застосунок живе в окремому репозиторії (React + NestJS + малий Python-сервіс інференсу). Сервіс інференсу не імпортує
+`mediscan`, а бере **пакет моделі** — те, що зараз обслуговує `mediscan serve` (чемпіон з `champion.json`, `models/nlp/`,
+`configs/api.yaml`):
+
+```powershell
+mediscan export-app                                   # -> BE/export/app_bundle/ (CPU, ~3 хв; стара тека перезаписується)
+mediscan export-golden                                # -> BE/export/golden/ (CPU, ~3 хв)
+python scripts/bundle_smoke.py --bundle export/app_bundle --golden export/golden   # лише numpy/opencv/onnxruntime/torch
+```
+
+- `classifier.onnx` — `image [B,3,256,256]` -> `logits`, `features [B,768,8,8]`, `pooled [B,768]` (один прохід дає все:
+  класи, вхід декодера звіту, фічі детектора проєкцій). `classifier_cam.pt` — те саме в TorchScript + метод `head(features)`
+  для Grad-CAM через autograd. `nlp/decoder.pt` — крок декодера (TorchScript), цикл greedy — у `bundle_runtime.py`.
+- `preprocess.json`, `calibration.json`, `thresholds.json`, `labels.json`, `input_guard.json`, `triage.json` — правила API
+  у даних; `report_rules/report_rules.py` автогенерується з коду mediscan (`export/rules_gen.py`).
+- `bundle_runtime.py` — еталонна реалізація інференсу без mediscan; `model_card.json` — походження, метрики, md5 файлів,
+  розбіжності експорту з PyTorch.
+- **Режим сортування** (`triage.json`): `score = 1 − P(No Finding)`, «можна відкласти», якщо `score` нижче порогу
+  чутливості 0.95 або 0.98 (підібрано на val). Цифри й застереження — `docs/experiments.md`, розділ 2n.
+- `export/` у `.gitignore`: ваги похідні від MIMIC-CXR / CheXpert, а `golden/` містить знімки пацієнтів — **лише
+  локально**, не комітити й не поширювати. Звіт: `../docs/reports/2026-11-11_app_bundle.md`.
 
 ## 6. Розробка
 
