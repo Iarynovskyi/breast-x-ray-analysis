@@ -1,0 +1,109 @@
+{
+  "created_at": "2026-11-03T14:33:28",
+  "hardware": {
+    "cpu": "AMD Ryzen 9 8945HX with Radeon Graphics",
+    "cpu_threads_torch": 16,
+    "ram_gb": 31.3,
+    "os": "Windows 11 (10.0.26300)",
+    "python": "3.12.10",
+    "torch": "2.12.0.dev20260408+cu128",
+    "cuda": "12.8",
+    "cudnn": 92000,
+    "gpu": {
+      "name": "NVIDIA GeForce RTX 5070 Laptop GPU",
+      "vram_gb": 7.9,
+      "capability": "sm_120",
+      "driver": "617.42"
+    }
+  },
+  "runs": [
+    {
+      "run": "nlp_20261103_113544_convnext_small_transformer",
+      "decoder": "transformer",
+      "base_model": null,
+      "quant": null,
+      "device": "cuda",
+      "params": {
+        "total": 73028886,
+        "frozen": 49465454,
+        "trainable": 23563432
+      },
+      "own_weights_mb": 278.7,
+      "generate_batch1": {
+        "median_ms": 149.2,
+        "p95_ms": 213.6,
+        "mean_ms": 159.3,
+        "n": 20
+      },
+      "words_per_report_mean": 50.4,
+      "words_per_s": 316.0,
+      "vram_after_load_mb": 280,
+      "peak_vram_mb": 330,
+      "decoding": {
+        "method": "greedy",
+        "beam_size": 3,
+        "max_len": 160,
+        "no_repeat_ngram": 3
+      }
+    },
+    {
+      "run": "nlp_20261103_132803_llm_qwen2.5-0.5b_findings",
+      "decoder": "llm",
+      "base_model": "Qwen/Qwen2.5-0.5B-Instruct",
+      "quant": null,
+      "device": "cuda",
+      "params": {
+        "total": 545866990,
+        "frozen": 543498222,
+        "trainable": 4531456,
+        "encoder": 49465454
+      },
+      "own_weights_mb": 17.3,
+      "generate_batch1": {
+        "median_ms": 1285.7,
+        "p95_ms": 1652.3,
+        "mean_ms": 1240.0,
+        "n": 20
+      },
+      "words_per_report_mean": 38.3,
+      "words_per_s": 30.9,
+      "vram_after_load_mb": 1181,
+      "peak_vram_mb": 1200,
+      "decoding": {
+        "method": "greedy",
+        "beam_size": 3,
+        "max_len": 160,
+        "no_repeat_ngram": 6
+      }
+    },
+    {
+      "run": "nlp_20261103_112018_zs_medgemma4b",
+      "decoder": "vlm-zs",
+      "base_model": "google/medgemma-4b-it",
+      "quant": "4bit",
+      "device": "cuda",
+      "params": {
+        "total": 2490222960,
+        "frozen": 2490222960,
+        "trainable": 0
+      },
+      "own_weights_mb": null,
+      "generate_batch1": {
+        "median_ms": 4998.1,
+        "p95_ms": 10530.6,
+        "mean_ms": 5805.4,
+        "n": 20
+      },
+      "words_per_report_mean": 63.2,
+      "words_per_s": 10.9,
+      "vram_after_load_mb": 3380,
+      "peak_vram_mb": 3402,
+      "decoding": {
+        "method": "greedy",
+        "beam_size": 3,
+        "max_len": 160,
+        "no_repeat_ngram": 0
+      }
+    }
+  ]
+}

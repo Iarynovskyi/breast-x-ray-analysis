@@ -1,0 +1,321 @@
+{
+  "created_at": "2026-11-02T13:01:10",
+  "hardware": {
+    "cpu": "AMD Ryzen 9 8945HX with Radeon Graphics",
+    "cpu_threads_torch": 16,
+    "ram_gb": 31.3,
+    "os": "Windows 11 (10.0.26300)",
+    "python": "3.12.10",
+    "torch": "2.12.0.dev20260408+cu128",
+    "cuda": "12.8",
+    "cudnn": 92000,
+    "gpu": {
+      "name": "NVIDIA GeForce RTX 5070 Laptop GPU",
+      "vram_gb": 8.0,
+      "capability": "sm_120",
+      "driver": "592.01"
+    }
+  },
+  "gpu_busy_at_start": {
+    "name": "NVIDIA GeForce RTX 5070 Laptop GPU",
+    "driver": "592.01",
+    "util_pct": 0,
+    "mem_used_mb": 0,
+    "mem_total_mb": 8151
+  },
+  "settings": {
+    "n_runs": 100,
+    "cpu_runs": 100,
+    "devices": [
+      "cuda",
+      "cpu"
+    ],
+    "cudnn_benchmark": false
+  },
+  "classifiers": {
+    "run_059_convnext_small_photoaug_ft055": {
+      "target": "run_059_convnext_small_photoaug_ft055",
+      "kind": "single",
+      "members": [
+        {
+          "run": "run_059_convnext_small_photoaug_ft055",
+          "arch": "convnext_small",
+          "img_size": 256,
+          "weights_mb": 188.8
+        }
+      ],
+      "params_total": 49465454,
+      "params_trainable": 49465454,
+      "weights_mb": 188.8,
+      "gflops": 22.682,
+      "latency_batch1": {
+        "cuda_fp32": {
+          "median_ms": 8.18,
+          "p95_ms": 11.92,
+          "mean_ms": 9.35,
+          "n": 100
+        },
+        "cuda_fp16_amp": {
+          "median_ms": 12.06,
+          "p95_ms": 18.31,
+          "mean_ms": 12.84,
+          "n": 100
+        },
+        "cpu_fp32": {
+          "median_ms": 48.24,
+          "p95_ms": 52.18,
+          "mean_ms": 48.38,
+          "n": 100
+        }
+      },
+      "throughput": {
+        "cuda_fp32_b16": 239.7,
+        "cuda_fp32_b32": 214.6,
+        "cuda_fp16_amp_b16": 582.5,
+        "cuda_fp16_amp_b32": 534.5
+      },
+      "peak_vram_mb": {
+        "cuda_fp32_b1": 240,
+        "cuda_fp32_b16": 498,
+        "cuda_fp32_b32": 774,
+        "cuda_fp16_amp_b1": 352,
+        "cuda_fp16_amp_b16": 403,
+        "cuda_fp16_amp_b32": 583
+      },
+      "gmacs": 11.341
+    },
+    "ens_004_chx4": {
+      "target": "ens_004_chx4",
+      "kind": "ensemble",
+      "members": [
+        {
+          "run": "run_049_convnext_small_ft_chexpert",
+          "arch": "convnext_small",
+          "img_size": 256,
+          "weights_mb": 188.8
+        },
+        {
+          "run": "run_050_convnext_small_ft_chx_slow",
+          "arch": "convnext_small",
+          "img_size": 256,
+          "weights_mb": 188.8
+        },
+        {
+          "run": "run_052_convnext_small_mixed_chx",
+          "arch": "convnext_small",
+          "img_size": 256,
+          "weights_mb": 188.8
+        },
+        {
+          "run": "run_047_convnext_small_up384",
+          "arch": "convnext_small",
+          "img_size": 384,
+          "weights_mb": 188.8
+        }
+      ],
+      "params_total": 197861816,
+      "params_trainable": 197861816,
+      "weights_mb": 755.2,
+      "gflops": 119.08,
+      "latency_batch1": {
+        "cuda_fp32": {
+          "median_ms": 32.95,
+          "p95_ms": 35.22,
+          "mean_ms": 33.29,
+          "n": 100
+        },
+        "cuda_fp16_amp": {
+          "median_ms": 49.04,
+          "p95_ms": 117.75,
+          "mean_ms": 55.97,
+          "n": 100
+        },
+        "cpu_fp32": {
+          "median_ms": 244.54,
+          "p95_ms": 253.77,
+          "mean_ms": 244.46,
+          "n": 100
+        }
+      },
+      "throughput": {
+        "cuda_fp32_b16": 42.0,
+        "cuda_fp32_b32": 40.5,
+        "cuda_fp16_amp_b16": 105.2,
+        "cuda_fp16_amp_b32": 94.2
+      },
+      "peak_vram_mb": {
+        "cuda_fp32_b1": 832,
+        "cuda_fp32_b16": 1452,
+        "cuda_fp32_b32": 2108,
+        "cuda_fp16_amp_b1": 1354,
+        "cuda_fp16_amp_b16": 1564,
+        "cuda_fp16_amp_b32": 2004
+      },
+      "gmacs": 59.54
+    }
+  },
+  "onnx": {
+    "run": "run_059_convnext_small_photoaug_ft055",
+    "exporter": "torchscript",
+    "export_s": 1.6,
+    "onnx_mb": 188.9,
+    "path": "D:\\diploma\\breast-x-ray-analysis\\BE\\runs\\_bench\\run_059_convnext_small_photoaug_ft055.onnx",
+    "max_abs_logit_diff": 1.9073486328125e-06,
+    "onnxruntime": "1.31.1",
+    "cpu_fp32": {
+      "median_ms": 49.87,
+      "p95_ms": 53.3,
+      "mean_ms": 49.91,
+      "n": 100
+    }
+  },
+  "nlp_api": {
+    "cuda": {
+      "device": "cuda",
+      "n_images": 20,
+      "settings": {
+        "threshold_method": "f1",
+        "strip_comparisons": true,
+        "report_consistency": true
+      },
+      "nlp": {
+        "decoder": "attn",
+        "encoder_arch": "convnext_small",
+        "params_total": 58185979,
+        "params_encoder_frozen": 49465454,
+        "params_trainable": 8720525,
+        "weights_mb": 222.1,
+        "decoding": {
+          "method": "greedy",
+          "beam_size": 3,
+          "max_len": 160,
+          "no_repeat_ngram": 3
+        },
+        "encoder_gflops": 22.682,
+        "generate": {
+          "median_ms": 40.6,
+          "p95_ms": 75.1,
+          "mean_ms": 44.8,
+          "n": 20
+        },
+        "tokens_per_report_mean": 49.4,
+        "tokens_per_s": 1102.5
+      },
+      "api": {
+        "analyze": {
+          "median_ms": 152.3,
+          "p95_ms": 207.6,
+          "mean_ms": 150.6,
+          "n": 20
+        },
+        "heatmap": {
+          "median_ms": 66.6,
+          "p95_ms": 72.7,
+          "mean_ms": 66.5,
+          "n": 20
+        },
+        "analyze_plus_heatmap": {
+          "median_ms": 220.6,
+          "p95_ms": 270.6,
+          "mean_ms": 217.0,
+          "n": 20
+        },
+        "note": "TestClient (без мережі); analyze = CV + NLP + фільтри звіту + захист входу; heatmap = Grad-CAM top-класу",
+        "same_image": {
+          "2048": {
+            "hw": "2048x1705",
+            "median_ms": 92.9,
+            "p95_ms": 106.5,
+            "mean_ms": 93.3,
+            "n": 10
+          },
+          "original": {
+            "hw": "3056x2544",
+            "kb": 1816,
+            "median_ms": 149.1,
+            "p95_ms": 151.6,
+            "mean_ms": 147.1,
+            "n": 10
+          }
+        },
+        "val_images_hw_range": "1736x2022 … 3056x2544 (усі 23 знімки — повні оригінали MIMIC, не 256 px)"
+      }
+    },
+    "cpu": {
+      "device": "cpu",
+      "n_images": 10,
+      "settings": {
+        "threshold_method": "f1",
+        "strip_comparisons": true,
+        "report_consistency": true
+      },
+      "nlp": {
+        "decoder": "attn",
+        "encoder_arch": "convnext_small",
+        "params_total": 58185979,
+        "params_encoder_frozen": 49465454,
+        "params_trainable": 8720525,
+        "weights_mb": 222.1,
+        "decoding": {
+          "method": "greedy",
+          "beam_size": 3,
+          "max_len": 160,
+          "no_repeat_ngram": 3
+        },
+        "encoder_gflops": 22.682,
+        "generate": {
+          "median_ms": 104.5,
+          "p95_ms": 132.6,
+          "mean_ms": 109.2,
+          "n": 10
+        },
+        "tokens_per_report_mean": 45.8,
+        "tokens_per_s": 419.4
+      },
+      "api": {
+        "analyze": {
+          "median_ms": 276.7,
+          "p95_ms": 302.5,
+          "mean_ms": 269.2,
+          "n": 10
+        },
+        "heatmap": {
+          "median_ms": 227.6,
+          "p95_ms": 240.7,
+          "mean_ms": 228.0,
+          "n": 10
+        },
+        "analyze_plus_heatmap": {
+          "median_ms": 503.7,
+          "p95_ms": 533.6,
+          "mean_ms": 497.2,
+          "n": 10
+        },
+        "note": "TestClient (без мережі); analyze = CV + NLP + фільтри звіту + захист входу; heatmap = Grad-CAM top-класу",
+        "same_image": {
+          "2048": {
+            "hw": "2048x1705",
+            "median_ms": 198.0,
+            "p95_ms": 202.0,
+            "mean_ms": 194.5,
+            "n": 5
+          },
+          "original": {
+            "hw": "3056x2544",
+            "kb": 1816,
+            "median_ms": 257.6,
+            "p95_ms": 269.0,
+            "mean_ms": 258.7,
+            "n": 5
+          }
+        },
+        "val_images_hw_range": "1736x2022 … 3056x2544 (усі 23 знімки — повні оригінали MIMIC, не 256 px)"
+      }
+    }
+  },
+  "corrections": [
+    "02.11 (після прогону): поля API same_image_native / same_image_2048px перейменовано в same_image.original / same_image['2048']. «Рідний» знімок — перший файл strict_val, це повний оригінал 3056x2544 (1816 КБ), тож варіант 2048 px — ЗМЕНШЕНА копія (тому швидший). Замір 256 px у цьому прогоні не робився. Розміри перевірено окремо на CPU; звіт і input_warnings для обох варіантів однакові.",
+    "Додано gmacs = gflops / 2 (FlopCounterMode рахує FLOPs = 2 x MAC).",
+    "Повторний прогін 13:05 з виправленим заміром розмірів упав о 13:07: CUDA error: an illegal memory access (генерація NLP на GPU, conv2d енкодера), приблизно тоді ж перезавантажився ПК. json не перезаписано; числа нижче — з прогону 13:01."
+  ]
+}
