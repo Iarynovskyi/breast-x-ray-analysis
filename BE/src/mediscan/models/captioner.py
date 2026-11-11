@@ -190,6 +190,66 @@ class AttnDecoder(nn.Module):
         return torch.stack(outs, dim=1)
 
 
+class TransformerDecoder(nn.Module):
+    """B1 (02.11): Transformer-декодер з нуля (pre-LN), крос-увага на просторові токени енкодера.
+
+    memory = [start(g) ‖ LayerNorm(spatial)·W + pos] — 1 + 64 токени (convnext @256: 8x8 по 768);
+    вхід декодера = [start(g), embed(captions[:, :-1])] + позиційні ембеддинги, causal mask;
+    start(g) — «початковий токен» з g = [pooled ‖ sigmoid(14)], тобто з ймовірностей класифікатора.
+    Вихід має ту саму довжину T, що й captions (крок 0 передбачає <SOS>), як у lstm / attn — тренер той самий.
+    """
+
+    def __init__(
+        self,
+        vocab_size,
+        feat_dim,
+        global_dim,
+        d_model=512,
+        n_layers=4,
+        n_heads=8,
+        ff_dim=2048,
+        dropout=0.1,
+        max_len=1024,
+        n_spatial=64,
+    ):
+        super().__init__()
+        self.d_model, self.max_len = d_model, max_len
+        self.embed = nn.Embedding(vocab_size, d_model)
+        self.pos = nn.Embedding(max_len, d_model)
+        self.mem_proj = nn.Sequential(nn.LayerNorm(feat_dim), nn.Linear(feat_dim, d_model))
+        self.mem_pos = nn.Parameter(torch.randn(1, n_spatial, d_model) * 0.02)
+        self.start = nn.Sequential(nn.LayerNorm(global_dim), nn.Linear(global_dim, d_model))
+        layer = nn.TransformerDecoderLayer(
+            d_model, n_heads, ff_dim, dropout, batch_first=True, norm_first=True, activation="gelu"
+        )
+        self.dec = nn.TransformerDecoder(layer, n_layers, norm=nn.LayerNorm(d_model))
+        self.drop = nn.Dropout(dropout)
+        self.out = nn.Linear(d_model, vocab_size)
+
+    def memory(self, g, spatial):
+        """-> (start-токен [B, 1, d], memory [B, 1 + L, d])."""
+        st = self.start(g.float()).unsqueeze(1)
+        m = self.mem_proj(spatial.float())
+        if m.shape[1] == self.mem_pos.shape[1]:
+            m = m + self.mem_pos
+        return st, torch.cat((st, m), dim=1)
+
+    def logits(self, start, memory, tokens):
+        """start [B,1,d], memory, tokens [B, t] -> логіти [B, t + 1, V] (позиція 0 — від start)."""
+        x = torch.cat((start, self.embed(tokens) * math.sqrt(self.d_model)), dim=1)
+        t = x.shape[1]
+        if t > self.max_len:
+            raise ValueError(f"послідовність {t} > max_len {self.max_len}")
+        x = self.drop(x + self.pos(torch.arange(t, device=x.device)))
+        mask = nn.Transformer.generate_square_subsequent_mask(t, device=x.device, dtype=x.dtype)
+        h = self.dec(x, memory, tgt_mask=mask, tgt_is_causal=True)
+        return self.out(h)
+
+    def forward(self, g, spatial, captions):
+        start, mem = self.memory(g, spatial)
+        return self.logits(start, mem, captions[:, :-1])
+
+
 def _banned_by_ngram(tokens: list[int], n: int) -> set[int]:
     """Токени, які утворили б уже бачену n-граму (no_repeat_ngram_size)."""
     if n <= 0 or len(tokens) < n - 1:
@@ -211,13 +271,14 @@ class CustomMedicalCaptioner(nn.Module):
         encoder_weights_path=None,
         model_name="densenet121",
         decoder: str = "lstm",
+        transformer_cfg: dict | None = None,
     ):
         super().__init__()
         self.model_name = model_name
-        if decoder not in ("lstm", "attn"):
-            raise ValueError("decoder: lstm | attn")
-        if decoder == "attn" and model_name == "xrv_densenet121":
-            raise ValueError("decoder=attn не підтримує xrv_densenet121")
+        if decoder not in ("lstm", "attn", "transformer"):
+            raise ValueError("decoder: lstm | attn | transformer")
+        if decoder != "lstm" and model_name == "xrv_densenet121":
+            raise ValueError(f"decoder={decoder} не підтримує xrv_densenet121")
         self.decoder_type = decoder
 
         # 1. Зоровий енкодер. encoder_weights_path=None -> ваги прийдуть разом з повним
@@ -239,10 +300,26 @@ class CustomMedicalCaptioner(nn.Module):
         if decoder == "lstm":
             self.feature_projection = nn.Linear(encoder_out_features + 14, embed_size)
             self.decoder = RNNDecoder(embed_size, hidden_size, vocab_size)
-        else:
+        elif decoder == "attn":
             self.decoder = AttnDecoder(
                 embed_size, hidden_size, vocab_size, encoder_out_features, encoder_out_features + 14
             )
+        else:
+            self.decoder = TransformerDecoder(
+                vocab_size, encoder_out_features, encoder_out_features + 14, **(transformer_cfg or {})
+            )
+
+    input_kind = "tensor"  # generate() приймає тензор [B, 3, H, W] після препроцесингу енкодера
+
+    @property
+    def spatial(self) -> bool:
+        """Декодер працює з просторовою картою (кеш *_attn.npz)."""
+        return self.decoder_type in ("attn", "transformer")
+
+    def param_counts(self) -> dict[str, int]:
+        enc = sum(p.numel() for p in self.encoder.parameters())
+        tot = sum(p.numel() for p in self.parameters())
+        return {"total": tot, "frozen": enc, "trainable": tot - enc}
 
     def extract_visual_features(self, images):
         return self.encoder.get_pooled_features(images)
@@ -263,7 +340,7 @@ class CustomMedicalCaptioner(nn.Module):
         return g, f.flatten(2).transpose(1, 2)
 
     def forward(self, images, captions):
-        if self.decoder_type == "attn":
+        if self.spatial:
             g, spatial = self.spatial_and_global(images)
             return self.decoder(g, spatial, captions)
         mapped_features, _ = self.encode(images)
@@ -276,21 +353,26 @@ class CustomMedicalCaptioner(nn.Module):
         return torch.cat((self.extract_visual_features(images), torch.sigmoid(self.encoder(images))), dim=1)
 
     def forward_from_features(self, feats, captions, spatial=None):
-        """Як forward, але з кешованих фіч (енкодер не викликається). attn: feats = g, spatial — карта."""
-        if self.decoder_type == "attn":
+        """Як forward, але з кешованих фіч (енкодер не викликається). attn / transformer: feats = g, spatial — карта."""
+        if self.spatial:
             return self.decoder(feats, spatial, captions)
         return self.decoder(self.feature_projection(feats), captions)
 
     # -------------------------------------------------------------- декодування
     # ctx — умова одного знімка: lstm — вектор feat [1, E]; attn — (g [1, G], spatial [1, L, D]).
     def _contexts(self, images) -> list:
-        if self.decoder_type == "attn":
+        if self.spatial:
             g, sp = self.spatial_and_global(images)
             return [(g[b : b + 1], sp[b : b + 1]) for b in range(g.shape[0])]
         feats, _ = self.encode(images)
         return [feats[b : b + 1] for b in range(feats.shape[0])]
 
     def _step(self, token: int, state, ctx):
+        if self.decoder_type == "transformer":
+            start, mem, toks = state
+            toks = [*toks, token]
+            out = self.decoder.logits(start, mem, torch.tensor([toks], device=mem.device))[:, -1]
+            return torch.log_softmax(out, dim=-1)[0], (start, mem, toks)
         if self.decoder_type == "attn":
             (h, c), spatial, sp = state
             emb = self.decoder.embed(torch.tensor([token], device=h.device))
@@ -301,6 +383,14 @@ class CustomMedicalCaptioner(nn.Module):
         return torch.log_softmax(self.decoder.linear(out[:, -1, :]), dim=-1)[0], state
 
     def _start(self, ctx, vocab, sos_prefix: int):
+        if self.decoder_type == "transformer":
+            g, spatial = ctx
+            start, mem = self.decoder.memory(g, spatial)
+            out = self.decoder.logits(start, mem, torch.zeros((1, 0), dtype=torch.long, device=g.device))[:, -1]
+            logp, state = torch.log_softmax(out, dim=-1)[0], (start, mem, [])
+            for _ in range(sos_prefix):
+                logp, state = self._step(vocab.stoi["<SOS>"], state, ctx)
+            return logp, state
         if self.decoder_type == "attn":
             g, spatial = ctx
             hc, spatial, sp = self.decoder.prepare(g, spatial)
@@ -334,6 +424,9 @@ class CustomMedicalCaptioner(nn.Module):
             raise ValueError("method: greedy | beam | sampling")
         specials = {vocab.stoi[t] for t in SPECIALS}
         eos = vocab.stoi["<EOS>"]
+        if self.decoder_type == "transformer" and method == "greedy":
+            toks = self._batched_greedy(images, vocab, max_len, sos_prefix, no_repeat_ngram, eos)
+            return [[vocab.itos[t] for t in ts if t not in specials] for ts in toks]
         results = []
         for feat in self._contexts(images):
             if method == "beam":
@@ -344,6 +437,35 @@ class CustomMedicalCaptioner(nn.Module):
                 )
             results.append([vocab.itos[t] for t in tokens if t not in specials])
         return results
+
+    def _batched_greedy(self, images, vocab, max_len, sos_prefix, ngram, eos) -> list[list[int]]:
+        """Greedy для transformer одразу на батч (повний перерахунок префікса на кроці; те саме, що _greedy)."""
+        g, spatial = self.spatial_and_global(images)
+        start, mem = self.decoder.memory(g, spatial)
+        b = g.shape[0]
+        seq = torch.full((b, sos_prefix), vocab.stoi["<SOS>"], dtype=torch.long, device=g.device)
+        out: list[list[int]] = [[] for _ in range(b)]
+        done = [False] * b
+        for _ in range(max_len):
+            logp = torch.log_softmax(self.decoder.logits(start, mem, seq)[:, -1].float(), dim=-1)
+            nxt = []
+            for i in range(b):
+                if done[i]:
+                    nxt.append(eos)
+                    continue
+                lp = logp[i]
+                for t in _banned_by_ngram([t for t in out[i] if t >= 4], ngram):
+                    lp[t] = -math.inf
+                n = int(torch.argmax(lp))
+                if n == eos:
+                    done[i] = True
+                else:
+                    out[i].append(n)
+                nxt.append(n)
+            if all(done):
+                break
+            seq = torch.cat((seq, torch.tensor(nxt, device=g.device).unsqueeze(1)), dim=1)
+        return out
 
     def _greedy_or_sample(self, feat, vocab, method, max_len, sos_prefix, ngram, eos, temperature, generator):
         logp, state = self._start(feat, vocab, sos_prefix)

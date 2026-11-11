@@ -1,0 +1,11 @@
+# Метрики звітів як у статтях (mediscan eval-nlp --lit-metrics) і ONNX для mediscan benchmark (02.11.2026).
+# Перевірено з torch 2.12.0.dev20260408+cu128: torch ці пакети не перевстановлюють.
+# radgraph 0.1.18 (вбудований AllenNLP) не працює з transformers 5 (немає tokenizer.encode_plus).
+f1chexbert==0.0.2
+radgraph==0.1.18
+bert-score==0.3.13
+transformers==4.57.6
+nltk==3.10.4
+onnx==1.23.2
+onnxruntime==1.31.1
+onnxscript==0.7.2

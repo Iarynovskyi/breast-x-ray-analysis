@@ -70,6 +70,11 @@ class PathsConfig:
     chexpert_root: str = "data/raw/chexpert"
     chexpert_images_root: str = "data/interim/chexpert_256"  # mediscan data prep-chexpert: 256 px, JPEG q95
     chexpert_splits_root: str = "data/processed/splits/chexpert_v1"  # chexpert_{train,val}.csv, ..._radiologist.csv
+    # NIH ChestX-ray14 (Kaggle nih-chest-xrays/data): Data_Entry_2017.csv, test_list.txt, images_*/images/
+    # — або сам архів .zip
+    nih_root: str = "data/raw/nih-cxr14"
+    nih_images_root: str = "data/interim/nih_256"  # mediscan data prep-nih: 256 px, JPEG q95
+    nih_splits_root: str = "data/processed/splits/nih_cxr14"  # nih_test.csv + manifest.json
 
 
 @dataclass

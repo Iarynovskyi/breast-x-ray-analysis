@@ -166,7 +166,6 @@ class MediScanService:
         strip_comparisons: bool = False,
         report_consistency: bool = False,
     ) -> MediScanService:
-        from mediscan.models.captioner import CustomMedicalCaptioner, Vocabulary
         from mediscan.models.registry import (
             champion_calibration,
             champion_specs,
@@ -175,7 +174,7 @@ class MediScanService:
             load_champion_model,
             nlp_config_path,
         )
-        from mediscan.paths import get_paths
+        from mediscan.models.report_models import build_report_model
         from mediscan.utils.device import get_device
 
         device = device or get_device()
@@ -195,23 +194,10 @@ class MediScanService:
         nlp = None
         nlp_spec = None
         if use_nlp:
-            paths = get_paths()
             cfg_path = Path(nlp_config_path())
             cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-            vocab = Vocabulary.load(cfg_path.parent / cfg.get("vocab_file", "vocab.json"))
-            if len(vocab) != cfg["vocab_size"]:
-                raise RuntimeError(f"vocab.json: {len(vocab)} токенів, а NLP-ваги — {cfg['vocab_size']}")
-            cap = CustomMedicalCaptioner(
-                cfg["embed_size"],
-                cfg["hidden_size"],
-                len(vocab),
-                None,
-                model_name=cfg["encoder_arch"],
-                decoder=cfg.get("decoder", "lstm"),
-            )
-            cap.load_state_dict(
-                torch.load(paths.root / cfg["weights"], map_location="cpu", weights_only=True), strict=True
-            )
+            # будь-який декодер (lstm / attn / transformer / llm / vlm-ft / vlm-zs) — models/report_models.py
+            cap, vocab = build_report_model(cfg, cfg_path.parent, device)
             if cfg.get("encoder_run"):  # препроцесинг NLP — як у CV-рану енкодера
                 from mediscan.data.preprocess import spec_from_run
 
@@ -220,7 +206,7 @@ class MediScanService:
                 except (FileNotFoundError, ValueError):
                     nlp_spec = None
             nlp = NLPComponents(
-                cap.to(device).eval(),
+                cap,
                 vocab,
                 int(cfg.get("sos_prefix", 1)),
                 cfg.get("decoding") or NLPComponents(None, None).decoding,
@@ -272,7 +258,10 @@ class MediScanService:
 
         return to_device(add_batch_dim(self.cv_transform(rgb)), self.device)
 
-    def _nlp_input(self, rgb: np.ndarray) -> torch.Tensor:
+    def _nlp_input(self, rgb: np.ndarray):
+        """Тензор для декодерів на нашому енкодері; список із сирим RGB — для VLM (власний препроцесинг)."""
+        if self.nlp is not None and getattr(self.nlp.model, "input_kind", "tensor") == "rgb":
+            return [rgb]
         return self.nlp_transform(image=rgb)["image"].unsqueeze(0).to(self.device)
 
     def preprocess(self, image_bytes: bytes):

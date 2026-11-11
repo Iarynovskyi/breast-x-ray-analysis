@@ -16,6 +16,8 @@
     mediscan report --run run_041 [--vs run_039]         # звіт рану (дефолт порівняння: чемпіон / попередній чемпіон)
     mediscan ensemble run_041 run_045 [--tag TAG]        # ансамбль без перетренування -> runs/ens_NNN_<tag>/
     mediscan train-nlp [--encoder-run RUN] [--decoder lstm|attn] [--cache-features] [--limit 200 --epochs 1] [--promote]
+    mediscan promote-nlp nlp_...                         # наявний NLP-ран -> models/nlp/ (API), без перетренування
+    mediscan compare-nlp nlp_A nlp_B [--samples nlp_samples.csv.gz]   # парний bootstrap Δ метрик звітів
     mediscan eval-nlp --run nlp_... [--decoding greedy|beam --beam-size 3 --max-len 160] [--out f.json]
     mediscan eval-nlp --run nlp_... --consistency [--cv-run run_059]   # + метрики з фільтрами звіту API
     mediscan rescore --all                               # macro_14_consistent для наявних ранів -> runs/_rescore/
@@ -439,9 +441,29 @@ def train_nlp_cmd(
     promote: bool = typer.Option(False, "--promote", help="Скопіювати результат у models/nlp/ (старе -> .bak_<дата>)"),
     device: str = typer.Option("auto", help="auto | cuda | cpu"),
     num_workers: int = typer.Option(2),
-    decoder: str = typer.Option("lstm", help="lstm (один вектор) | attn (Show-Attend-Tell по карті 8x8)"),
+    decoder: str = typer.Option(
+        "lstm",
+        help="lstm | attn (Show-Attend-Tell) | transformer (B1) | llm (B2: мала LLM + LoRA) "
+        "| vlm-ft (B3: SmolVLM + LoRA)",
+    ),
+    section: str = typer.Option("both", help="Ціль: both (findings + impression) | findings | impression"),
+    n_layers: int = typer.Option(4, help="transformer: шарів"),
+    d_model: int = typer.Option(512, help="transformer: розмірність"),
+    base_model: str = typer.Option(
+        None, help="llm: HuggingFaceTB/SmolLM2-360M-Instruct | Qwen/Qwen2.5-0.5B-Instruct; vlm-ft: SmolVLM-256M/500M"
+    ),
+    grad_accum: int = typer.Option(4, help="llm / vlm-ft: накопичення градієнта"),
+    lora_r: int = typer.Option(16, help="llm / vlm-ft: ранг LoRA"),
+    max_steps: int = typer.Option(None, help="llm / vlm-ft: макс. кроків оптимізатора на епоху (заміри, smoke)"),
+    init_from: str = typer.Option(
+        None, help="llm / vlm-ft: продовжити з рану (тека nlp_*): LoRA + префікс, новий цикл warmup+cosine"
+    ),
+    val_limit: int = typer.Option(None, help="llm / vlm-ft: не більше N пар val для val loss"),
+    max_target_tokens: int = typer.Option(256, help="llm / vlm-ft: макс. субтокенів цілі"),
+    image_longest: int = typer.Option(512, help="vlm-ft: довша сторона знімка"),
+    no_grad_ckpt: bool = typer.Option(False, "--no-grad-ckpt", help="llm / vlm-ft: без gradient checkpointing"),
 ) -> None:
-    """Тренування NLP-декодера звітів (LSTM або LSTM з увагою) на замороженому CV-енкодері. Довге — з дозволу автора."""
+    """Тренування NLP-декодера звітів на замороженому CV-енкодері (або VLM з LoRA). Довге — з дозволу автора."""
     from datetime import datetime
 
     from mediscan.paths import get_paths
@@ -449,10 +471,56 @@ def train_nlp_cmd(
 
     if promote and limit:
         raise typer.BadParameter("--promote несумісний з --limit (smoke-ран не промоутиться)")
-    run_name, arch, weights = resolve_encoder(encoder_run)
     paths = get_paths()
-    base = paths.runs_root / "_smoke" if limit else paths.runs_root
-    run_dir = base / (f"nlp_{datetime.now():%Y%m%d_%H%M%S}_{arch}" + ("" if decoder == "lstm" else f"_{decoder}"))
+    base = paths.runs_root / "_smoke" if (limit or max_steps) else paths.runs_root
+    if decoder in ("llm", "vlm-ft"):
+        from mediscan.training.lm_trainer import train_lm_decoder
+
+        bm = base_model or (
+            "HuggingFaceTB/SmolLM2-360M-Instruct" if decoder == "llm" else "HuggingFaceTB/SmolVLM-256M-Instruct"
+        )
+        tag = bm.split("/")[-1].replace("-Instruct", "").lower()
+        run_dir = base / f"nlp_{datetime.now():%Y%m%d_%H%M%S}_{decoder}_{tag}_{section}"
+        typer.echo(f"{decoder}: {bm} -> {run_dir}")
+        out = train_lm_decoder(
+            decoder,
+            bm,
+            run_dir,
+            section=section,
+            epochs=epochs,
+            batch_size=batch_size,
+            grad_accum=grad_accum,
+            lr=lr,
+            lora_r=lora_r,
+            lora_alpha=2 * lora_r,
+            limit=limit,
+            val_limit=val_limit,
+            patience=patience or None,
+            device=device,
+            num_workers=num_workers,
+            encoder_run=encoder_run,
+            max_target_tokens=max_target_tokens,
+            image_longest=image_longest,
+            gradient_checkpointing=not no_grad_ckpt,
+            max_steps=max_steps,
+            init_from=(get_paths().runs_root / init_from) if init_from else None,
+        )
+        cfg = json.loads((out / "nlp_config.json").read_text(encoding="utf-8"))
+        typer.echo(
+            f"Готово: {out}\nbest val loss {cfg['best_val_loss']:.4f} (епоха {cfg['best_epoch']}/{cfg['epochs_run']}), "
+            f"пари {cfg['splits']}, параметри {cfg['params']}, пік VRAM {cfg['peak_vram_mb']} МБ, "
+            f"зразків/с {cfg['history']['samples_per_s']}, повна епоха ≈ {cfg['est_full_epoch_seconds']} с"
+        )
+        if promote:
+            typer.echo(f"Промоутнуто в {promote_nlp(out)}")
+        typer.echo(f"Оцінка: mediscan eval-nlp --run {out if (limit or max_steps) else out.name}")
+        return
+    run_name, arch, weights = resolve_encoder(encoder_run)
+    run_dir = base / (
+        f"nlp_{datetime.now():%Y%m%d_%H%M%S}_{arch}"
+        + ("" if decoder == "lstm" else f"_{decoder}")
+        + ("" if section == "both" else f"_{section}")
+    )
     typer.echo(f"Енкодер: {run_name} ({arch}) -> {run_dir}")
     out = train_nlp(
         arch,
@@ -468,6 +536,10 @@ def train_nlp_cmd(
         device=device,
         num_workers=num_workers,
         decoder=decoder,
+        section=section,
+        transformer_cfg={"n_layers": n_layers, "d_model": d_model, "ff_dim": 4 * d_model}
+        if decoder == "transformer"
+        else None,
     )
     cfg = json.loads((out / "nlp_config.json").read_text(encoding="utf-8"))
     typer.echo(
@@ -477,6 +549,34 @@ def train_nlp_cmd(
     if promote:
         typer.echo(f"Промоутнуто в {promote_nlp(out)}")
     typer.echo(f"Оцінка: mediscan eval-nlp --run {out if limit else out.name}")
+
+
+@app.command("nlp-zeroshot")
+def nlp_zeroshot_cmd(
+    base_model: str = typer.Option(..., help="Готова VLM з HF, напр. google/medgemma-4b-it"),
+    name: str = typer.Option(..., help="Коротка назва для теки рану"),
+    section: str = typer.Option("findings"),
+    quant: str = typer.Option("4bit", help="4bit (bitsandbytes) | none"),
+    prompt: str = typer.Option(None, help="Промпт (дефолт — за секцією)"),
+    system_prompt: str = typer.Option("You are an expert radiologist.", help="Системний промпт ('' — без нього)"),
+    image_longest: int = typer.Option(None, help="Довша сторона знімка перед процесором моделі (дефолт — як є)"),
+) -> None:
+    """B4: тека рану для готової VLM без донавчання (decoder vlm-zs) -> mediscan eval-nlp --subset official_test."""
+    from mediscan.training.lm_trainer import create_zeroshot_run
+
+    d = create_zeroshot_run(
+        base_model,
+        name,
+        section=section,
+        quant=None if quant == "none" else quant,
+        prompt=prompt,
+        system_prompt=system_prompt or None,
+        image_longest=image_longest,
+    )
+    typer.echo(
+        f"-> {d}\nОцінка (лише чистий перетин з офіційним test): mediscan eval-nlp --run {d.name} "
+        f"--section {section} --subset official_test --batch-size 4"
+    )
 
 
 @app.command("eval-nlp")
@@ -497,11 +597,30 @@ def eval_nlp_cmd(
         False, "--consistency", help="Ще й метрики з фільтрами звіту API (порівняння, узгодженість з класифікатором)"
     ),
     cv_run: str = typer.Option(None, help="CV-ран для рівнів (дефолт: чемпіон); потрібні його npz і пороги f1/spec90"),
+    section: str = typer.Option(
+        "both", help="Референс: both (findings + impression) | findings (як LLaVA-Rad / MAIRA) | impression"
+    ),
+    subset: str = typer.Option(None, help="official_test: лише strict_<split> ∩ офіційний test MIMIC-CXR"),
+    lit_metrics: str = typer.Option(
+        "all", "--lit-metrics", help="Метрики як у статтях: all | none | chexbert,radgraph,bertscore"
+    ),
+    bertscore_model: str = typer.Option(None, help="Модель BERTScore (дефолт distilroberta-base)"),
+    lit_device: str = typer.Option(None, help="Пристрій для CheXbert / RadGraph / BERTScore (дефолт = --device; cpu)"),
 ) -> None:
-    """Генерація звітів (greedy) + BLEU-1..4, ROUGE-L, METEOR, клінічна узгодженість -> nlp_metrics.json."""
+    """Генерація звітів (greedy) + BLEU-1..4, ROUGE-L, METEOR, клінічна узгодженість -> nlp_metrics.json.
+
+    Метрики як у літературі (CheXbert F1 micro/macro 14 і 5 класів, RadGraph F1, BERTScore) — --lit-metrics;
+    ваги з Hugging Face (StanfordAIMI/RRG_scorers, distilroberta-base), тексти нікуди не надсилаються.
+    """
+    from mediscan.evaluation.report_metrics import format_literature, parse_metrics
     from mediscan.models import registry
     from mediscan.models.registry import find_run_dir
     from mediscan.training.nlp_trainer import evaluate_nlp
+
+    try:
+        lit = parse_metrics(lit_metrics)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
 
     run_dir = Path(run) if Path(run).is_dir() else Path(find_run_dir(run))
     cons_dir, active = None, "f1"
@@ -526,6 +645,11 @@ def eval_nlp_cmd(
             out_path=Path(out) if out else None,
             consistency_run=cons_dir,
             active_method=active,
+            section=section,
+            subset=subset,
+            lit_metrics=lit,
+            bertscore_model=bertscore_model,
+            lit_device=lit_device,
         )
     except PermissionError as e:
         typer.echo(f"Відмовлено: {e}", err=True)
@@ -533,7 +657,8 @@ def eval_nlp_cmd(
     t = res["text"]
     meteor = "н/д" if t["meteor"] is None else f"{t['meteor']:.4f}"
     typer.echo(
-        f"{run_dir.name} [{split}, n={res['n']}, {res['decoding']['method']}]: "
+        f"{run_dir.name} [{split}{'/' + subset if subset else ''}, секція {section}, n={res['n']}, "
+        f"{res['decoding']['method']}]: "
         + " | ".join(f"BLEU-{n} {t[f'bleu_{n}']:.4f}" for n in range(1, 5))
         + f" | ROUGE-L {t['rouge_l']:.4f} | METEOR {meteor}"
     )
@@ -544,6 +669,8 @@ def eval_nlp_cmd(
         f1 = (res.get(key) or {}).get("macro_f1")
         if f1 is not None:
             typer.echo(f"Клінічна узгодженість ({title}, rule-based): macro-F1 {f1:.4f}")
+    for line in format_literature(res.get("literature") or {}):
+        typer.echo(line)
     if res.get("filters"):
         from mediscan.evaluation.report_filter import format_filters
 
@@ -637,6 +764,58 @@ def compare(
     typer.echo(text if as_json else format_comparison(res))
 
 
+@app.command("compare-nlp")
+def compare_nlp(
+    run_a: str = typer.Argument(..., help="Кандидат A (тека nlp_*)"),
+    run_b: str = typer.Argument(..., help="База B (тека nlp_*)"),
+    samples: str = typer.Option(
+        "nlp_samples_findings.csv.gz", help="Файл поприкладних метрик з eval-nlp (однаковий для A і B)"
+    ),
+    n_boot: int = typer.Option(2000, help="Bootstrap-ресемплів по пацієнтах"),
+    seed: int = typer.Option(42),
+) -> None:
+    """Парний bootstrap Δ (A − B) метрик звітів на тих самих знімках: CheXbert micro/macro-14/5, RadGraph, BERTScore.
+
+    Потрібні nlp_samples*.csv.gz обох ранів (пише eval-nlp --lit-metrics). JSON -> runs/_compare_nlp/."""
+    from mediscan.evaluation.report_compare import compare_runs, format_compare
+    from mediscan.paths import get_paths
+
+    root = get_paths().runs_root
+    try:
+        res = compare_runs(root / run_a, root / run_b, samples, out_dir=root / "_compare_nlp", n_boot=n_boot, seed=seed)
+    except (FileNotFoundError, ValueError) as e:
+        typer.echo(f"Порівняння неможливе: {e}", err=True)
+        raise typer.Exit(1) from e
+    typer.echo("\n".join(format_compare(res)))
+    typer.echo(f"-> {res['saved_to']}")
+
+
+@app.command("promote-nlp")
+def promote_nlp_cmd(run: str = typer.Argument(..., help="Тека nlp_* у runs/")) -> None:
+    """Зробити NLP-ран активним для API: runs/<run> -> models/nlp/ (старі файли -> *.bak_<дата>). Без перетренування."""
+    import json
+
+    from mediscan.paths import get_paths
+    from mediscan.training.nlp_trainer import promote_nlp
+
+    paths = get_paths()
+    run_dir = paths.runs_root / run
+    if not (run_dir / "nlp_config.json").exists():
+        typer.echo(f"Немає {run_dir / 'nlp_config.json'}", err=True)
+        raise typer.Exit(1)
+    cfg = json.loads((run_dir / "nlp_config.json").read_text(encoding="utf-8"))
+    champ = paths.models_root / "champion.json"
+    champ_run = json.loads(champ.read_text(encoding="utf-8")).get("run") if champ.exists() else None
+    if cfg.get("encoder_run") and champ_run and cfg["encoder_run"] != champ_run:
+        typer.echo(f"Увага: енкодер NLP {cfg['encoder_run']} != CV-чемпіон {champ_run}", err=True)
+    try:
+        dst = promote_nlp(run_dir, paths)
+    except ValueError as e:
+        typer.echo(f"Не промоутнуто: {e}", err=True)
+        raise typer.Exit(1) from e
+    typer.echo(f"Промоутнуто {run} ({cfg.get('decoder')}, секція {cfg.get('section', 'both')}) -> {dst}")
+
+
 @app.command()
 def rescore(
     runs: list[str] = typer.Argument(None, help="Рани (run_046 ens_002 ...)"),
@@ -670,18 +849,102 @@ def _devices(device: str):
     return get_device(device)
 
 
+@app.command()
+def benchmark(
+    targets: str = typer.Option("champion,ens_004_chx4", help="Рани / ансамблі через кому (champion = поточний)"),
+    device: str = typer.Option("cuda,cpu", help="cuda,cpu | cpu"),
+    n_runs: int = typer.Option(100, help="Прогонів batch=1 на GPU (після warm-up)"),
+    cpu_runs: int = typer.Option(100, help="Прогонів batch=1 на CPU"),
+    api_images: int = typer.Option(20, help="Знімків val для NLP і API (на CPU — вдвічі менше)"),
+    nlp_api: bool = typer.Option(True, "--nlp-api/--no-nlp-api", help="NLP-генерація і повний час API"),
+    onnx: bool = typer.Option(True, "--onnx/--no-onnx", help="Експорт першого рану в ONNX + onnxruntime на CPU"),
+    force: bool = typer.Option(False, "--force", help="Міряти, навіть якщо GPU зайнята"),
+    out: str = typer.Option(None, help="JSON (дефолт ../docs/reports/benchmark_<дата>.json)"),
+    nlp_runs: str = typer.Option(
+        None, help="Етап 2: лише NLP-рани через кому (будь-які декодери) -> ../docs/reports/benchmark_nlp_<дата>.json"
+    ),
+) -> None:
+    """Швидкодія: параметри, розмір ваг, GFLOPs, затримка (GPU fp32/fp16, CPU), throughput, VRAM, NLP, API."""
+    from mediscan.evaluation.benchmark import format_benchmark, gpu_status, run_benchmark
+    from mediscan.models import registry
+
+    devs = tuple(d.strip() for d in device.split(",") if d.strip())
+    st = gpu_status()
+    if "cuda" in devs and st and (st["util_pct"] > 10 or st["mem_used_mb"] > 1500) and not force:
+        typer.echo(
+            f"GPU зайнята ({st['util_pct']}%, {st['mem_used_mb']} MiB): заміри будуть некоректні. "
+            "Дочекайся, поки звільниться, або --device cpu / --force",
+            err=True,
+        )
+        raise typer.Exit(2)
+    if nlp_runs:
+        from datetime import datetime
+
+        from mediscan.evaluation.benchmark import bench_nlp_run, format_nlp_runs, hardware_info
+
+        rows = []
+        for r in (x.strip() for x in nlp_runs.split(",") if x.strip()):
+            for d in devs:
+                rows.append(bench_nlp_run(r, d, n_images=api_images if d == "cuda" else max(5, api_images // 2)))
+        path = (
+            Path(out)
+            if out
+            else registry.get_paths().root.parent
+            / "docs"
+            / "reports"
+            / (f"benchmark_nlp_{datetime.now():%Y-%m-%d}.json")
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        old = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        keep = [
+            r for r in old.get("runs", []) if (r["run"], r["device"]) not in {(x["run"], x["device"]) for x in rows}
+        ]
+        res = {
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+            "hardware": hardware_info(),
+            "runs": keep + rows,
+        }
+        path.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+        typer.echo(format_nlp_runs(res["runs"]))
+        typer.echo(f"\n-> {path}")
+        return
+    ts = []
+    for t in (x.strip() for x in targets.split(",") if x.strip()):
+        ts.append(Path(registry._abs(registry.load_champion()["run_dir"])).name if t == "champion" else t)
+    path, res = run_benchmark(
+        tuple(ts),
+        devs,
+        n_runs=n_runs,
+        cpu_runs=cpu_runs,
+        api_images=api_images,
+        with_nlp_api=nlp_api,
+        with_onnx=onnx,
+        out=Path(out) if out else None,
+    )
+    typer.echo(format_benchmark(res))
+    typer.echo(f"\n-> {path}")
+
+
 @app.command("eval-domains")
 def eval_domains_cmd(
     run: str = typer.Option(..., "--run", help="Ран або ансамбль: run_055, ens_004 ..."),
     device: str = typer.Option("auto", help="auto | cuda | cpu (cpu — якщо GPU зайнята тренуванням)"),
-    domains: str = typer.Option("mimic_val,chexpert_val,chexpert_valid_radiologist", help="Домени через кому"),
+    domains: str = typer.Option(
+        "mimic_val,chexpert_val,chexpert_valid_radiologist",
+        help="Домени через кому; nih_test — зовнішній NIH ChestX-ray14 (після mediscan data prep-nih)",
+    ),
     n_boot: int = typer.Option(1000, help="Bootstrap по пацієнтах (0 = без CI)"),
     min_count: int = typer.Option(10, help="Мін. позитивів і негативів класу в домені, інакше «н/д»"),
     limit: int = typer.Option(None, help="Smoke: перші N знімків домену (без кешу, у runs/_smoke/)"),
     batch_size: int = typer.Option(64),
     num_workers: int = typer.Option(4),
+    out_name: str = typer.Option("domains.json", help="Ім'я файлу результату в теці рану"),
 ) -> None:
-    """Крос-доменна оцінка: MIMIC val, CheXpert val, CheXpert valid (радіологи) -> <run_dir>/domains.json."""
+    """Крос-доменна оцінка: MIMIC val, CheXpert val, CheXpert valid (радіологи), NIH test -> <run_dir>/domains.json.
+
+    NIH краще окремо: `--domains nih_test --out-name domains_nih.json` (інакше «спільних» класів менше, а
+    domains.json рану, який читають report і compare, перепишеться).
+    """
     from mediscan.evaluation.domains import DOMAINS, eval_domains, format_domains
 
     ds = tuple(d.strip() for d in domains.split(",") if d.strip())
@@ -697,6 +960,7 @@ def eval_domains_cmd(
         limit=limit,
         batch_size=batch_size,
         num_workers=num_workers,
+        out_name=out_name,
     )
     typer.echo(format_domains(res))
     typer.echo(f"-> {out}")
@@ -943,6 +1207,54 @@ def data_prep_chexpert(
     for n, f in m["files"].items():
         typer.echo(f"  {n}: {f['rows']} знімків, {f['patients']} пацієнтів")
     typer.echo(f"Проєкції train: {m['views']}; manifest -> {paths.chexpert_splits_root / 'manifest.json'}")
+
+
+@data_app.command("prep-nih")
+def data_prep_nih(
+    workers: int = typer.Option(8, help="Потоків ресайзу"),
+    limit: int = typer.Option(None, help="Smoke: лише перші N знімків test_list.txt"),
+    min_side: int = typer.Option(100, help="Виключити знімки з коротшою стороною < N px (після ресайзу)"),
+) -> None:
+    """NIH ChestX-ray14: офіційний test_list -> 256 px JPEG q95 (data/interim/nih_256) + nih_cxr14/nih_test.csv.
+
+    Джерело — data/raw/nih-cxr14: розпакований Kaggle-датасет або сам архів *.zip (читається без розпакування).
+    """
+    from mediscan.data.nih import prep_nih
+    from mediscan.paths import get_paths
+
+    paths = get_paths()
+    try:
+        m = prep_nih(paths, workers=workers, limit=limit, min_side=min_side)
+    except FileNotFoundError as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(2) from e
+    typer.echo(f"Джерело: {m['source_kind']} {m['source']}; знімки: {m['status']} -> {m['images_root']}")
+    ex = m["excluded_small"]
+    typer.echo(f"Виключено малих (коротша сторона < {ex['min_side']} px): {ex['count']}")
+    for n, f in m["files"].items():
+        typer.echo(f"  {n}: {f['rows']} знімків, {f['patients']} пацієнтів; проєкції {m['views']}")
+    typer.echo(f"Позитиви: {m['positives']}")
+    typer.echo(f"Замасковано (у NIH немає): {', '.join(m['masked'])}")
+    typer.echo(f"manifest -> {paths.nih_splits_root / 'manifest.json'}")
+
+
+@data_app.command("official-split")
+def data_official_split(
+    dry_run: bool = typer.Option(False, "--dry-run", help="Лише порахувати, нічого не писати"),
+) -> None:
+    """Перетин strict_{train,val,test} з офіційним сплітом MIMIC-CXR + чисті strict_{val,test}_official_test.csv."""
+    from mediscan.data.official_split import OVERLAP_JSON, build_official_overlap, format_overlap
+    from mediscan.paths import get_paths
+
+    paths = get_paths()
+    try:
+        res = build_official_overlap(paths, write=not dry_run)
+    except FileNotFoundError as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(2) from e
+    typer.echo(format_overlap(res))
+    if not dry_run:
+        typer.echo(f"-> {paths.split(OVERLAP_JSON)} + {', '.join(res['subsets'])}")
 
 
 @data_app.command("chexpert-labelers")

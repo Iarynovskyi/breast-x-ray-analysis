@@ -94,7 +94,71 @@ mediscan eval-domains --run run_055              # MIMIC val + CheXpert val + Ch
 mediscan robustness --run ens_004                # MIMIC val з фото-спотвореннями: падіння macro AUROC -> robustness.json
 mediscan train-view-detector [--device cpu]      # детектор «фронтальний CXR / ні» для захисту входу API (~10 хв на CPU)
 mediscan train experiment=cs_photoaug_ft055      # донавчання з train-аугментаціями «фото з телефона» (data.aug_profile)
+# етап 1 (02.11): швидкодія, NIH, метрики звітів як у статтях, офіційний спліт MIMIC
+mediscan benchmark                               # чемпіон + ens_004: параметри, МБ, GFLOPs, затримка GPU fp32/fp16 і CPU,
+                                                 # throughput b16/32, VRAM, NLP, повний /api/analyze (+heatmap), ONNX
+                                                 # -> ../docs/reports/benchmark_<дата>.json (GPU має бути вільна; --device cpu)
+mediscan data official-split                     # strict × офіційний спліт MIMIC-CXR -> strict_{val,test}_official_test.csv
+mediscan data prep-nih                           # NIH ChestX-ray14 test_list -> 256 px (з теки або прямо з .zip) (CPU)
+mediscan eval-domains --run run_059 --domains nih_test --out-name domains_nih.json   # зовнішній тест NIH
+mediscan eval-nlp --run models/nlp --section findings [--subset official_test] [--lit-metrics all|none|chexbert,...]
+                                                 # + CheXbert F1 (micro/macro 14 і 5, невизн. = поз./нег.), RadGraph F1, BERTScore
+mediscan train-nlp --decoder attn --cache-features --section findings   # ціль генерації лише FINDINGS (етап 2)
+# етап 2 (02.11): декодери звітів, усі на FINDINGS
+mediscan train-nlp --decoder transformer --cache-features --section findings [--n-layers 4 --d-model 512]   # B1
+mediscan train-nlp --decoder llm --base-model HuggingFaceTB/SmolLM2-360M-Instruct --section findings     --batch-size 8 --grad-accum 4 --lr 2e-4 [--lora-r 16] [--max-steps 40 = замір швидкості]      # B2
+mediscan train-nlp --decoder vlm-ft --base-model HuggingFaceTB/SmolVLM-256M-Instruct --section findings     --batch-size 8 --grad-accum 2 --num-workers 4 [--image-longest 512] [--val-limit 500]          # B3
+mediscan nlp-zeroshot --base-model google/medgemma-4b-it --name medgemma4b [--quant 4bit]         # B4: тека рану
+mediscan eval-nlp --run nlp_<...>_zs_medgemma4b --section findings --subset official_test --batch-size 4
+mediscan benchmark --nlp-runs nlp_A,nlp_B --device cuda   # параметри, МБ, мс на звіт (batch 1), VRAM -> benchmark_nlp_<дата>.json
+mediscan compare-nlp nlp_A nlp_B [--samples nlp_samples.csv.gz]   # парний bootstrap Δ (A − B) по пацієнтах -> runs/_compare_nlp/
+mediscan train-nlp --decoder llm ... --init-from nlp_<...>      # продовжити LoRA-ран (новий цикл LR)
+mediscan promote-nlp nlp_<...>                                   # наявний ран -> models/nlp/ (API), без перетренування
 ```
+
+**Швидкодія (02.11, `mediscan benchmark`).** Чемпіон run_059 (ConvNeXt-S, 256 px):
+- 49.5 млн параметрів, ваги 189 МБ;
+- **11.3 GMACs = 22.7 GFLOPs** на знімок. `torch.utils.flop_counter` рахує FLOPs = 2 × MAC, а «FLOPs» у статтях
+  ConvNeXt і в timm — це MACs: 8.7 «GFLOPs» на 224 px відповідають нашим 11.3 GMACs на 256 px;
+- batch 1: GPU fp32 8 мс, CPU 48 мс (ONNX Runtime на CPU — 50 мс, швидше не стає);
+- повний `/api/analyze` (класифікація + звіт + фільтри) займає ~0.15 с на GPU і ~0.3 с на CPU, з Grad-CAM — 0.22 / 0.5 с.
+
+Таблиці й застереження — `docs/experiments.md` 2i. JSON — `../docs/reports/benchmark_<дата>.json` (там є поле
+`corrections`). Запускати лише на вільній GPU, команда сама перевіряє `nvidia-smi`.
+
+**Декодери звітів (етап 2, 02.11).** Поле `decoder` у `nlp_config.json`; усі вантажаться через
+`models/report_models.build_report_model`, тож `eval-nlp`, `benchmark --nlp-runs` і API (`models/nlp`) працюють з
+будь-яким варіантом.
+- **B0 `attn` / `lstm`** — baseline.
+- **B1 `transformer`** — декодер з нуля: 4 шари, d 512, крос-увага на 64 просторові токени, перший токен з
+  [pooled ‖ sigmoid(14)]. Той самий словник і кеш ознак, warmup 5% і косинус.
+- **B2 `llm`** — мала LLM (SmolLM2-360M або Qwen2.5-0.5B). На вхід іде префікс у стилі LLaVA: MLP-проєктор
+  64 токенів ConvNeXt + токен sigmoid(14) + промпт. Навчаються проєктор і LoRA (q/k/v/o); тренування з того самого
+  кешу ознак у bf16 з gradient checkpointing. У теці рану — `lora/` і `prefix.pth`.
+- **B3 `vlm-ft`** — SmolVLM з власним візуальним енкодером. Один тайл 512 px (64 візуальні токени), LoRA лише на
+  мовну частину, на вхід — сирі знімки. Наш CV-енкодер тут не використовується.
+- **B4 `vlm-zs`** — готова VLM без донавчання, 4-біт через bitsandbytes (перевірено на Windows / sm_120).
+  **Оцінювати лише з `--subset official_test`**, бо ці моделі вчились на офіційному train MIMIC.
+
+Результати (03.11, val FINDINGS; звіт `../docs/reports/2026-11-03_nlp_decoders.md`, `docs/experiments.md` 2m):
+B1 найкращий клінічно (CheXbert micro-14 0.455, 144 мс на звіт), B0 найшвидший (0.443, 39 мс), B2 0.38–0.43 при 1.2–1.6 с,
+B3 0.13. Доробки 03.11: B1 − B0 за macro-F1-14 +0.028 [+0.016, +0.040] (парний bootstrap); B1-both (F+I) проти моделі API
+micro-14 +0.017 [+0.009, +0.025]; Qwen +3 епохи 0.438; MedGemma-4B zero-shot на 31 парі official_test 0.367 (5 с на звіт).
+Нічого не промоутнуто: у `models/nlp` лишається модель F+I від 29.10; кандидат — `nlp_20261103_113544_convnext_small_transformer`.
+`eval-nlp` пише поруч `nlp_samples*.csv.gz` (гіпотези, коди CheXbert, поприкладні RadGraph / BERTScore) — не комітити.
+
+Пакети: `pip install peft accelerate bitsandbytes`. Базові моделі качаються з HF (Apache-2.0 / MIT; MedGemma — gated,
+умови Health AI Developer Foundations). `eval-nlp` тепер пише ще й час генерації (`generation.ms_per_report_batched`).
+
+**Метрики звітів як у літературі (02.11).** `eval-nlp` за замовчуванням (`--lit-metrics all`) рахує CheXbert F1
+(розмітка CheXbert і гіпотези, і референсу; micro/macro по 14 і 5 класах; невизначене — як позитив, так роблять
+f1chexbert і LLaVA-Rad, і окремо як негатив), RadGraph F1 (`radgraph`, рівні simple / partial / complete) і BERTScore
+(`distilroberta-base`, без idf і rescale). Ваги: CheXbert і RadGraph — публічний репозиторій Hugging Face
+`StanfordAIMI/RRG_scorers`, без логіну; BERTScore — `distilroberta-base`. Усе рахується локально, тексти MIMIC нікуди не
+надсилаються. Пакети: `pip install f1chexbert radgraph bert-score "transformers>=4.39,<5"` (radgraph не працює з
+transformers 5). Розмітки CheXbert референсів кешуються в `data/interim/report_labels/`. `--section findings` бере
+референсом FINDINGS (пари без FINDINGS відкидаються); моделі до 02.11 навчались на повному звіті, тож це «найближчий до
+LLaVA-Rad режим», а не їхній протокол. `--subset official_test` лишає тільки знімки, що є в офіційному test MIMIC-CXR.
 
 **Калібрування.** Після тренування (`train.temperature`, дефолт з 26.10 — `platt`) ймовірності калібруються на val:
 temperature scaling (`p = σ(z/T)`) або Platt (`p = σ(a·z + b)`, a > 0, по класах). Platt виправляє зсув, якого
@@ -164,6 +228,24 @@ MIMIC 31 / 58 / 97 / 139 img/s при 0 / 2 / 4 / 6 воркерах, CheXpert-2
 великі оригінали) майже впирається в завантаження. Рекомендація: `runtime.num_workers=4` (старт воркерів ~17 с
 раз на ран, `persistent_workers`), 6 — якщо вистачає commit charge (pagefile 48 ГБ); CheXpert-256 не є вузьким місцем.
 
+## 4b. NIH ChestX-ray14 (зовнішній тест) і офіційний спліт MIMIC-CXR
+
+**NIH.** Kaggle `nih-chest-xrays/data` — у `data/raw/nih-cxr14/`: розпакований (`Data_Entry_2017.csv`, `test_list.txt`,
+`images_*/images/*.png`) або просто архів `*.zip`, бо `prep-nih` читає знімки прямо з нього. `mediscan data prep-nih`
+бере офіційний `test_list.txt` (~25.6k знімків, ~2.8k пацієнтів), робить 256 px JPEG q95 у `data/interim/nih_256/`,
+відкидає малі знімки й пише `data/processed/splits/nih_cxr14/nih_test.csv`. Мапінг класів — `data/nih.py`
+(Effusion → Pleural Effusion, Mass | Nodule → Lung Lesion, Pleural_Thickening → Pleural Other). Enlarged
+Cardiomediastinum, Fracture, Lung Opacity і Support Devices маскуються. Infiltration на Lung Opacity **не** мапиться: це
+окремий додатковий рядок. Мітки NIH теж автоматичні (NLP зі звітів), тож перевірка зовнішня, але шумна.
+`eval-domains --domains nih_test --out-name domains_nih.json` — окремим файлом, щоб не змінити «спільні класи» в
+`domains.json`.
+
+**Офіційний спліт MIMIC-CXR** (`mimic-cxr-2.0.0-split.csv.gz` у `data/raw/mimic-cxr-jpg/`). `mediscan data official-split`
+показує, що 97–98% strict_val і strict_test лежать в **офіційному train**, тобто готові VLM (LLaVA-Rad, MAIRA, CheXagent)
+їх бачили. Чисті набори для порівняння з ними — `strict_val_official_test.csv` (60 знімків, 16 пацієнтів) і
+`strict_test_official_test.csv` (110 знімків, 29 пацієнтів; лише для фінальних звітів). Таблиця перетинів —
+`official_overlap.json`; порівняння з літературою — `../docs/literature_comparison.md`.
+
 ## 5a. Вибір фінальної моделі для застосунку
 
 Застосунок отримуватиме знімки з будь-якої лікарні — експорт JPG/PNG або навіть фото екрана чи плівки. MIMIC val
@@ -181,7 +263,8 @@ MIMIC 31 / 58 / 97 / 139 img/s при 0 / 2 / 4 / 6 воркерах, CheXpert-2
 хто кращий на доменах CheXpert і має менше падіння в robustness; ансамбль — лише якщо виграш перевищує його вартість
 (у N разів повільніший інференс). `mediscan compare A B` показує всі три осі, `mediscan report leaderboard` — колонки
 `chexpert_val_macro`, `chexpert_rad_macro`, `domains_common_mean`, `chexpert_seen`, `robust_mean_drop`.
-Обмеження: повністю зовнішнього датасету немає, синтетичні спотворення ≠ справжні фото (`docs/experiments.md`, 2f).
+Обмеження: синтетичні спотворення ≠ справжні фото (`docs/experiments.md`, 2f). Повністю зовнішній набір — NIH
+ChestX-ray14 (розділ 4b), але лише 10 спільних класів із шумними мітками.
 
 ## 5. API
 

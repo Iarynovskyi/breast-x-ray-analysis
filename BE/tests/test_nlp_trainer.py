@@ -215,4 +215,6 @@ def test_attn_rejects_xrv_and_bad_decoder():
     from mediscan.models.captioner import CustomMedicalCaptioner
 
     with _pt.raises(ValueError):
-        CustomMedicalCaptioner(8, 8, 10, None, model_name="resnet18", decoder="transformer")
+        CustomMedicalCaptioner(
+            8, 8, 10, None, model_name="resnet18", decoder="gru"
+        )  # transformer з 02.11 — валідний (B1)

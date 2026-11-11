@@ -45,6 +45,9 @@ class ProjectPaths:
     chexpert_root: Path | None = None
     chexpert_images_root: Path | None = None
     chexpert_splits_root: Path | None = None
+    nih_root: Path | None = None
+    nih_images_root: Path | None = None
+    nih_splits_root: Path | None = None
 
     def image_path(self, jpg_path: str) -> Path:
         """Абсолютний шлях до знімка з відносного `jpg_path` у CSV."""
@@ -88,4 +91,7 @@ def get_paths(cfg: PathsConfig | None = None, root: Path | None = None) -> Proje
         chexpert_root=_resolve(root, cfg.chexpert_root, "CHEXPERT_ROOT"),
         chexpert_images_root=_resolve(root, cfg.chexpert_images_root, "CHEXPERT_IMAGES_ROOT"),
         chexpert_splits_root=_resolve(root, cfg.chexpert_splits_root, "CHEXPERT_SPLITS_ROOT"),
+        nih_root=_resolve(root, cfg.nih_root, "NIH_ROOT"),
+        nih_images_root=_resolve(root, cfg.nih_images_root, "NIH_IMAGES_ROOT"),
+        nih_splits_root=_resolve(root, cfg.nih_splits_root, "NIH_SPLITS_ROOT"),
     )

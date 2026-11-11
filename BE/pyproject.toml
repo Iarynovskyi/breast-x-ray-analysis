@@ -39,6 +39,20 @@ api = [
     "python-multipart>=0.0.9",
     "ttach>=0.0.3",
 ]
+# метрики звітів як у статтях (eval-nlp --lit-metrics): radgraph потребує transformers < 5
+reports = [
+    "f1chexbert>=0.0.2",
+    "radgraph>=0.1.18",
+    "bert-score>=0.3.13",
+    "transformers>=4.39,<5",
+    "nltk>=3.8",
+]
+# mediscan benchmark --onnx
+onnx = [
+    "onnx>=1.17",
+    "onnxruntime>=1.20",
+    "onnxscript>=0.2",
+]
 dev = [
     "pytest>=8.0",
     "ruff>=0.6",
