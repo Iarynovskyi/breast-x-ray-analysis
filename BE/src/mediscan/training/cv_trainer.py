@@ -9,7 +9,7 @@ early stop по val macro AUROC. AMP/EMA/нові LR сюди НЕ додано 
 test лише з final=True (правило 7).
 
 EMA (train.ema=true): timm ModelEmaV3 оновлюється після кожного кроку оптимізатора; щоепохи оцінюються обидві
-моделі, але best epoch / early stop / best.pth — за EMA-моделлю (CLAUDE.md P1-1). Сира модель — у val_macro_raw.
+моделі, але best epoch / early stop / best.pth — за EMA-моделлю. Сира модель — у val_macro_raw.
 """
 
 from __future__ import annotations

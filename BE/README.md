@@ -144,7 +144,7 @@ python scripts/bundle_smoke.py --bundle export/app_bundle [--golden export/golde
 - **B4 `vlm-zs`** — готова VLM без донавчання, 4-біт через bitsandbytes (перевірено на Windows / sm_120).
   **Оцінювати лише з `--subset official_test`**, бо ці моделі вчились на офіційному train MIMIC.
 
-Результати (03.11, val FINDINGS; звіт `../docs/reports/2026-11-03_nlp_decoders.md`, `docs/experiments.md` 2m):
+Результати (03.11, val FINDINGS, `docs/experiments.md` 2m):
 B1 найкращий клінічно (CheXbert micro-14 0.455, 144 мс на звіт), B0 найшвидший (0.443, 39 мс), B2 0.38–0.43 при 1.2–1.6 с,
 B3 0.13. Доробки 03.11: B1 − B0 за macro-F1-14 +0.028 [+0.016, +0.040] (парний bootstrap); B1-both (F+I) проти моделі API
 micro-14 +0.017 [+0.009, +0.025]; Qwen +3 епохи 0.438; MedGemma-4B zero-shot на 31 парі official_test 0.367 (5 с на звіт).
@@ -321,7 +321,7 @@ python scripts/bundle_smoke.py --bundle export/app_bundle --golden export/golden
 - **Режим сортування** (`triage.json`): `score = 1 − P(No Finding)`, «можна відкласти», якщо `score` нижче порогу
   чутливості 0.95 або 0.98 (підібрано на val). Цифри й застереження — `docs/experiments.md`, розділ 2n.
 - `export/` у `.gitignore`: ваги похідні від MIMIC-CXR / CheXpert, а `golden/` містить знімки пацієнтів — **лише
-  локально**, не комітити й не поширювати. Звіт: `../docs/reports/2026-11-11_app_bundle.md`.
+  локально**, не комітити й не поширювати.
 
 ## 6. Розробка
 
@@ -332,5 +332,4 @@ pre-commit run --all-files   # з кореня git-репозиторію
 ```
 
 Структура коду: `src/mediscan/{constants,paths,config,cli,doctor}.py`, `data/`, `models/`, `training/`, `evaluation/`,
-`explain/`, `reporting/`, `api/`, `utils/`. Старий код — `legacy/` (див. `legacy/README.md`). План рефакторингу —
-`../docs/REFACTOR_PLAN.md`; правила роботи з репозиторієм — `../CLAUDE.md` (локальний файл).
+`explain/`, `reporting/`, `api/`, `utils/`. Старий код — `legacy/` (див. `legacy/README.md`).

@@ -1,6 +1,6 @@
 """Звіт рану: report.md + report.html (self-contained, base64-картинки) + report_data.json.
 
-Склад — docs/REFACTOR_PLAN.md, розділ 5.3: шапка, дані, навчання (F1–F4), результати на val
+Склад: шапка, дані, навчання (F1–F4), результати на val
 (таблиця 14 класів + F5–F12, F14, F16), пояснюваність (F13), автоматичні висновки, test лише з --final.
 
 Вхід: <run_dir>/predictions_val.npz (mediscan predict --run RUN --split val), metrics.json, history.csv
@@ -27,7 +27,7 @@ from mediscan.utils.logging import get_logger
 
 log = get_logger(__name__)
 TEMPLATES = Path(__file__).parent / "templates"
-U_ONES_LAST_RUN = 37  # до run_037 включно мітки в train були частково U-Ones (CLAUDE.md, розділ 5)
+U_ONES_LAST_RUN = 37  # до run_037 включно мітки в train були частково U-Ones
 LOW_AUROC = 0.70
 HIGH_ECE = 0.10
 
@@ -283,7 +283,7 @@ def conclusions(ctx: dict) -> list[str]:
         elif abs(gap) < 0.01 and plateau:
             out.append(
                 f"Train ≈ val (розрив {gap:+.3f}) і val AUROC на плато останні 3 епохи: модель, найімовірніше, "
-                "недонавчається (рецепт/LR, див. CLAUDE.md P1-1)."
+                "недонавчається (рецепт/LR)."
             )
         else:
             out.append(f"Явних ознак пере- чи недонавчання немає (розрив val − train = {gap:+.3f}).")

@@ -70,7 +70,7 @@ def plot_experiment(cv_history, nlp_history, run_dir, model_name):
 
 
 def backup_split_csvs():
-    """Бекап strict_*.csv перед перебудовою (правило 2 CLAUDE.md). Існуючий бекап не перезаписує."""
+    """Бекап strict_*.csv перед перебудовою. Існуючий бекап не перезаписує."""
     import shutil
     from mediscan.paths import get_paths
 
@@ -95,7 +95,7 @@ def get_experiment_dir(model_name, smoke=False):
     base_dir = str(get_paths().runs_root)
     os.makedirs(base_dir, exist_ok=True)
     if smoke:
-        # Smoke-рани не займають номер run_XXX (A8 у docs/REFACTOR_PLAN.md)
+        # Smoke-рани не займають номер run_XXX
         run_name = f"smoke_{datetime.now():%Y%m%d_%H%M%S}_{model_name}"
         run_dir = os.path.join(base_dir, "_smoke", run_name)
         os.makedirs(run_dir, exist_ok=False)
@@ -140,7 +140,7 @@ def main():
         # Фаза 5: build_curriculum_strict (scripts_data_prep) ще пише спліти за старими шляхами data/.
         # Поки підготовка даних не перенесена в пакет (data/splits.py), перебудову заблоковано.
         parser.error("--rebuild-split тимчасово вимкнено після фази 5: scripts_data_prep ще не знає нових шляхів "
-                     "(data/processed/splits/strict_v2). Див. docs/REFACTOR_PLAN.md, data/splits.py.")
+                     "(data/processed/splits/strict_v2). Див. data/splits.py.")
         if args.skip_data_prep:
             parser.error("--rebuild-split і --skip-data-prep суперечать одне одному")
         backup_split_csvs()

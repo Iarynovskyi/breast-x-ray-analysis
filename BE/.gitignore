@@ -1,5 +1,4 @@
 # ---- IDE / інструменти ----
-.aider*
 .idea
 .venv
 __pycache__/

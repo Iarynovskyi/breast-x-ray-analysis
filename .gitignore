@@ -1,7 +1,5 @@
 # ---- IDE / інструменти ----
 .idea/
-.aider*
-.claude/settings.local.json
 
 # ---- Python ----
 .venv/
@@ -20,9 +18,10 @@ _netrc
 *.pt
 *.ckpt
 
-# ---- Claude Code: локальні файли агента — не комітити ----
-CLAUDE.md
-CLAUDE.local.md
-.claude/
-claude-settings.template.json
 **/_audit/
+
+# службові нотатки — лише локально
+docs/tasks/
+docs/REFACTOR_PLAN.md
+docs/reports/*.md
+.DS_Store

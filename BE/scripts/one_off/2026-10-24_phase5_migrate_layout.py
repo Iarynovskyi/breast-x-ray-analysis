@@ -1,10 +1,10 @@
-"""Фаза 5 (docs/REFACTOR_PLAN.md): перенесення даних, ранів і ваг у нову структуру BE/.
+"""перенесення даних, ранів і ваг у нову структуру BE/.
 
 Одноразовий скрипт. За замовчуванням dry-run (лише друкує план); `--apply` виконує.
 - Лише переміщення (os.replace у межах диска D: = миттєвий rename). Нічого не видаляється.
 - Перед кожним кроком: джерело існує, призначення ще НЕ існує (інакше — зупинка без змін далі).
 - Журнал усіх кроків: data/interim/logs/phase5_migration_<час>.json (для відкату: dst -> src).
-- Вміст теки p1x не читається й не перелічується (правило 1 CLAUDE.md): переносяться теки цілком.
+- Вміст теки p1x не читається й не перелічується: переносяться теки цілком.
 
 Запуск з BE/:  python scripts/one_off/2026-10-24_phase5_migrate_layout.py [--apply]
 """
@@ -207,7 +207,7 @@ def main() -> int:
     if plots_readme.parent.exists() and not plots_readme.exists():
         plots_readme.write_text(
             "# Не для диплома\n\nЦі PNG згенеровано `legacy/archive_experiments/plot_diploma_graphs.py` із "
-            "**захардкоджених чисел** (див. docs/REFACTOR_PLAN.md, розділ 4). Вони не відтворюються з даних. "
+            "**захардкоджених чисел**. Вони не відтворюються з даних. "
             "Актуальні фігури: `mediscan report --run RUN`.\n", encoding="utf-8")
     print(f"\nГотово: {len(log['moves'])} переміщень. Журнал: {log_path}")
     print("Маніфест збігається з champion.json.split_md5:", manifest["matches_champion_split_md5"])

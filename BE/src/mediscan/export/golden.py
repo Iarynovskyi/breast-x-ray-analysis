@@ -217,7 +217,7 @@ def export_golden(out_dir: str | Path | None = None, device: str = "cpu", seed: 
         "Перегенерувати (з BE/): `mediscan export-golden --out export/golden` (CPU).\n"
         "Перевірити пакет проти еталону: `python scripts/bundle_smoke.py --bundle export/app_bundle "
         "--golden export/golden`.\n"
-        "Опис файлів — `src/mediscan/export/golden.py`, звіт — `docs/reports/2026-11-11_app_bundle.md`.\n",
+        "Опис файлів — `src/mediscan/export/golden.py`.\n",
         encoding="utf-8",
     )
     return {"out": str(out), "n": len(items), "device": str(svc.device), "items": items}

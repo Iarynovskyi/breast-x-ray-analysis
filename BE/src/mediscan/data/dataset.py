@@ -49,4 +49,4 @@ class MIMICDataset(Dataset):
         return image, labels_tensor
 
 
-CXRDataset = MIMICDataset  # нова назва з docs/REFACTOR_PLAN.md
+CXRDataset = MIMICDataset  # нова назва

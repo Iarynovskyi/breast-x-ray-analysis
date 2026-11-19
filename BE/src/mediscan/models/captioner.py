@@ -1,6 +1,6 @@
 """NLP: словник, LSTM-декодер і CustomMedicalCaptioner (енкодер = MIMICModel).
 
-Фаза 6 (CLAUDE.md, розділ 8):
+Фаза 6:
 - Vocabulary.save/load -> vocab.json поруч з вагами (більше не будуємо словник з диска при кожному старті);
 - generate(): детерміноване декодування greedy / beam (k=3) з блокуванням повторів n-грам;
   `sampling` (multinomial, T=0.5) лишився як опція для порівняння зі старою поведінкою API;

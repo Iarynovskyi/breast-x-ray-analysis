@@ -1,4 +1,4 @@
-"""NLP-тренер (LSTM-декодер звітів) з виправленнями CLAUDE.md, розділ 8. CLI: `mediscan train-nlp`, `mediscan eval-nlp`.
+"""NLP-тренер (LSTM-декодер звітів) з виправленнями. CLI: `mediscan train-nlp`, `mediscan eval-nlp`.
 
 Виправлено:
 - 8.2 спліти по пацієнтах: train/val/test беруться зі strict_{train,val,test} (patient-disjoint), а не random_split;

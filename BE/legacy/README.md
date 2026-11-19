@@ -15,7 +15,7 @@
 | `multimodal_model.py` | прототип DistilGPT-2 | мертвий код (потрібен `transformers`) |
 | `prepare_after_harvest.sh`, `run_harvest_downloads.sh` | bash-обгортки харвесту | ще без заміни (`mediscan data download/merge-harvest` — у планах) |
 | `scripts_training/train_asl.py` | CV-тренування | `mediscan.training.cv_trainer` |
-| `scripts_training/train_custom_nlp.py` | NLP-тренування (подвійний SOS, random_split) | `mediscan.training.nlp_trainer` (виправлено, розділ 8 CLAUDE.md) |
+| `scripts_training/train_custom_nlp.py` | NLP-тренування (подвійний SOS, random_split) | `mediscan.training.nlp_trainer` (виправлено) |
 | `scripts_evaluation/find_thresholds.py`, `tune_optimal_thresholds.py` | пороги Youden / F1 | `mediscan thresholds --method youden\|f1_grid\|fbeta` |
 | `scripts_evaluation/evaluate_detailed_metrics.py` | детальні метрики | `mediscan eval --split val` |
 | `scripts_evaluation/evaluate_ensemble.py` | ансамбль з hflip TTA | ще без заміни (`evaluation/ensemble.py` без hflip — P1-3) |

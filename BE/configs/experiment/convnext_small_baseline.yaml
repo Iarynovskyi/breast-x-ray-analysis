@@ -1,4 +1,4 @@
-# Крок 1 плану (CLAUDE.md, розділ 7): базовий чистий ран convnext_small на відновлених мітках.
+# базовий чистий ран convnext_small на відновлених мітках.
 defaults: [data/strict_v2, model/convnext_small, train/asl_default]
 experiment:
   tag: baseline

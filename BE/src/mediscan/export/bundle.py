@@ -1,6 +1,6 @@
 """`mediscan export-app`: самодостатній пакет моделі для окремого сервісу інференсу (без імпорту mediscan).
 
-Склад (див. docs/reports/2026-11-11_app_bundle.md):
+Склад:
     classifier.onnx        image [B,3,256,256] -> logits [B,14], features [B,768,8,8], pooled [B,768]
     classifier_cam.pt      TorchScript: forward(image) -> (logits, features, pooled); head(features) -> logits
                            (Grad-CAM: d logit_c / d features через autograd лише по голові)
