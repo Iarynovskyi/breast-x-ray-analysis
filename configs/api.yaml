@@ -1,0 +1,11 @@
+api:
+  host: 127.0.0.1
+  port: 8000
+  device: auto
+  cors_origin_regex: "^https?://(localhost|127\\.0\\.0\\.1)(:\\d+)?$"
+  max_upload_mb: 20
+  cam_method: gradcam
+  nlp: true
+  threshold_method: f1
+  strip_comparisons: true
+  report_consistency: true

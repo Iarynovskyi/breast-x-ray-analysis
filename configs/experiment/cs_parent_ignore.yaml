@@ -1,0 +1,6 @@
+defaults: [experiment/cs046_base]
+experiment:
+  tag: parent_ignore
+  description: run_046 recipe + data.parent_blank_policy=ignore
+data:
+  parent_blank_policy: ignore

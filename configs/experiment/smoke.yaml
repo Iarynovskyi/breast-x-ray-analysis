@@ -1,0 +1,6 @@
+defaults: [data/strict_v2, model/convnextv2_tiny, train/asl_default, train/smoke]
+experiment:
+  tag: smoke
+  description: Smoke-тест пайплайну на 64 знімках кожного спліту
+data:
+  limit: 64

@@ -1,0 +1,12 @@
+defaults: [experiment/cs046_base, data/chexpert_small]
+experiment:
+  tag: ft_chexpert
+  description: run_046 recipe, init from CheXpert-pretrained convnext_small
+data:
+  sources: [mimic]
+  val_source: mimic
+model:
+  init_from: runs/SET_ME_chexpert_pretrain_run/best.pth
+train:
+  epochs: 10
+  warmup_epochs: 1

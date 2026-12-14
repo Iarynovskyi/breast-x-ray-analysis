@@ -1,0 +1,13 @@
+defaults: [experiment/cs046_base, data/chexpert_small]
+experiment:
+  tag: mixed_chx
+  description: run_046 recipe, train MIMIC+CheXpert (50/50 sampling), val MIMIC
+data:
+  sources: [mimic, chexpert]
+  val_source: mimic
+  source_weights:
+    mimic: 0.5
+    chexpert: 0.5
+  samples_per_epoch: 88742
+train:
+  epochs: 8

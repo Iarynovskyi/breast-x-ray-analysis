@@ -1,0 +1,14 @@
+defaults: [experiment/mimic_finetune_from_chexpert, model/convnextv2_tiny]
+experiment:
+  tag: ft_chexpert
+  description: convnextv2_tiny, init from CheXpert pretrain, run_050 recipe (bb LR x0.15, 6 epochs)
+model:
+  backbone_lr_mult: 0.15
+  drop_path_rate: 0.3
+  init_from: runs/SET_ME_convnextv2_tiny_chexpert_pre/best.pth
+train:
+  epochs: 6
+  batch_size: 16
+  accum_steps: 4
+  warmup_epochs: 1
+  patience: 4

@@ -1,0 +1,7 @@
+model:
+  arch: convnext_tiny
+  pretrained: true
+  dropout: 0.2
+  drop_path_rate: 0.25
+  backbone_lr_mult: 0.15
+  backbone_wd_mult: 10.0

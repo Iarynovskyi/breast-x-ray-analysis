@@ -1,8 +1,0 @@
-# CheXpert-v1.0-small (Stanford AIMI, Research Use Agreement: лише некомерційне дослідження; знімки й похідні
-# зображення не поширювати). Сирі дані: data/raw/chexpert/{train.csv, valid.csv, train/, valid/, train_cheXbert.csv}.
-# Перед тренуванням: mediscan data prep-chexpert  (фронтальні -> 256 px JPEG q95 + спліти chexpert_v1).
-# Цей файл лише задає шляхи; які джерела йдуть у train/val — вирішує експеримент (data.sources, data.val_source).
-paths:
-  chexpert_root: data/raw/chexpert
-  chexpert_images_root: data/interim/chexpert_256
-  chexpert_splits_root: data/processed/splits/chexpert_v1

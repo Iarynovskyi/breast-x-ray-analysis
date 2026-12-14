@@ -1,5 +1,0 @@
-# Розробка: тести, лінтер, pre-commit
-pytest==9.1.1
-ruff==0.17.2
-pre-commit==4.7.0
-httpx==0.28.1

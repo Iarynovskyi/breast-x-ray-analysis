@@ -1,0 +1,15 @@
+defaults: [experiment/mimic_finetune_from_chexpert]
+experiment:
+  tag: photoaug_ft055
+  description: run_055 recipe (CheXpert pre8 -> MIMIC) + photo-artifact train augmentations
+data:
+  aug_profile: photo
+  aug_photo_p: 0.5
+model:
+  init_from: runs/run_054_convnext_small_chexpert_pre8/best.pth
+  backbone_lr_mult: 0.15
+  drop_path_rate: 0.3
+train:
+  epochs: 6
+  warmup_epochs: 1
+  patience: 4

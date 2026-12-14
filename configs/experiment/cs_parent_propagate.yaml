@@ -1,0 +1,6 @@
+defaults: [experiment/cs046_base]
+experiment:
+  tag: parent_propagate
+  description: run_046 recipe + data.parent_blank_policy=propagate
+data:
+  parent_blank_policy: propagate

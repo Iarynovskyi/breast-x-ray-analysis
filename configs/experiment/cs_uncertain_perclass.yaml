@@ -1,0 +1,12 @@
+defaults: [experiment/cs046_base]
+experiment:
+  tag: unc_perclass
+  description: run_046 recipe + data.uncertain_policy=per_class (CheXpert map)
+data:
+  uncertain_policy: per_class
+  uncertain_map:
+    Atelectasis: ones
+    Edema: ones
+    Cardiomegaly: zeros
+    Consolidation: zeros
+    Pleural Effusion: zeros

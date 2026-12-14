@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Звіт {{ run }}</title>
+<style>
+:root {
+  color-scheme: light;
+  --surface: #fcfcfb; --surface-2: #f4f3f0; --border: #e4e3df;
+  --text: #0b0b0b; --text-2: #52514e; --muted: #8a8984;
+  --accent: #2a78d6; --warn-bg: #fff4e0; --warn-border: #eda100;
+  --good: #0ca30c; --bad: #d03b3b;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --surface: #1a1a19; --surface-2: #232321; --border: #383835;
+    --text: #f0efec; --text-2: #c3c2b7; --muted: #8f8e86;
+    --accent: #3987e5; --warn-bg: #3a2e12; --warn-border: #c98500;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --surface: #1a1a19; --surface-2: #232321; --border: #383835;
+  --text: #f0efec; --text-2: #c3c2b7; --muted: #8f8e86;
+  --accent: #3987e5; --warn-bg: #3a2e12; --warn-border: #c98500;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--surface); color: var(--text);
+  font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 1120px; margin: 0 auto; padding: 24px 16px 64px; }
+h1 { font-size: 26px; margin: 0 0 4px; }
+h2 { font-size: 20px; margin: 40px 0 12px; padding-top: 8px; border-top: 1px solid var(--border); }
+h3 { font-size: 16px; margin: 24px 0 8px; }
+.sub { color: var(--text-2); margin: 0 0 16px; }
+.banner { background: var(--warn-bg); border: 1px solid var(--warn-border); border-radius: 8px;
+  padding: 10px 14px; margin: 16px 0; font-size: 14px; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin: 16px 0; }
+.kpi { background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+.kpi .v { font-size: 26px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.kpi .l { color: var(--text-2); font-size: 13px; }
+.tablewrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+th, td { padding: 6px 10px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; }
+thead th { background: var(--surface-2); color: var(--text-2); font-weight: 600; position: sticky; top: 0; }
+td.low { color: var(--bad); font-weight: 600; }
+dl.meta { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; font-size: 14px; }
+dl.meta dt { color: var(--text-2); }
+dl.meta dd { margin: 0; overflow-wrap: anywhere; }
+figure { margin: 18px 0; }
+figure img { max-width: 100%; height: auto; display: block; background: #fcfcfb; border: 1px solid var(--border);
+  border-radius: 8px; }
+figcaption { color: var(--text-2); font-size: 13px; margin-top: 6px; }
+.gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.gallery figure { margin: 0; }
+ul.concl li { margin: 6px 0; }
+.note { color: var(--muted); font-size: 13px; }
+nav.toc { font-size: 14px; color: var(--text-2); }
+nav.toc a { color: var(--accent); text-decoration: none; margin-right: 12px; }
+</style>
+</head>
+<body>
+<main>
+<h1>Звіт рану {{ run }}</h1>
+<p class="sub">{{ arch }} · експеримент {{ experiment }} · згенеровано {{ generated_at }} · оцінка лише на <b>val</b>{% if final %} + FINAL test{% endif %}</p>
+<div class="banner"><b>Не публікувати.</b> Звіт містить похідні зображення MIMIC-CXR (Grad-CAM) і статистики з даних
+PhysioNet: за DUA його не можна комітити, викладати чи надсилати в зовнішні сервіси.</div>
+<nav class="toc"><a href="#head">Шапка</a><a href="#data">Дані</a><a href="#train">Навчання</a><a href="#val">Результати val</a><a href="#cam">Пояснюваність</a><a href="#concl">Висновки</a>{% if test %}<a href="#test">Test</a>{% endif %}</nav>
+
+<div class="kpis">
+  <div class="kpi"><div class="v">{{ summary.macro_14|f4 }}</div><div class="l">Val macro AUROC (14), CI {{ summary.ci_macro_14|ci }}</div></div>
+  <div class="kpi"><div class="v">{{ summary.macro_12|f4 }}</div><div class="l">Core-12 (без No Finding / Support Devices), CI {{ summary.ci_macro_12|ci }}</div></div>
+  {% if summary.macro_14_consistent is not none %}<div class="kpi"><div class="v">{{ summary.macro_14_consistent|f4 }}</div><div class="l">Macro-14 consistent: val без «порожнього батька при позитивній дитині» (Lung Opacity, Enl. CM); core-12 {{ summary.macro_12_consistent|f4 }}</div></div>{% endif %}
+  <div class="kpi"><div class="v">{{ summary.weighted_14|f4 }}</div><div class="l">Weighted AUROC (вага = позитиви)</div></div>
+  <div class="kpi"><div class="v">{{ summary.n }}</div><div class="l">Знімків val · {{ summary.patients }} пацієнтів</div></div>
+</div>
+
+<h2 id="head">1. Шапка</h2>
+<dl class="meta">
+  <dt>Ран</dt><dd>{{ run }}</dd>
+  <dt>Архітектура</dt><dd>{{ arch }}</dd>
+  {% if members %}<dt>Члени ансамблю</dt><dd>{{ members|join(', ') }}</dd>{% endif %}
+  <dt>Дата ваг</dt><dd>{{ date }}{% if duration %} · тривалість {{ duration }}{% endif %}</dd>
+  <dt>Git</dt><dd>{{ git or "н/д" }}</dd>
+  <dt>GPU</dt><dd>{{ gpu or "н/д" }}</dd>
+  <dt>Поточна модель</dt><dd>{% if active.run %}{{ active.run }} ({{ active.arch }}, val {{ active.val_auroc }}){% if active.is_this_run %}, <b>це цей ран</b>{% if active.previous %} (попередній: {{ active.previous }}){% endif %}{% endif %}{% else %}немає{% endif %}</dd>
+  <dt>Порівняння</dt><dd>{% if reference.paired %}з {{ reference.role_uk }} {{ reference.run }}: Δ macro <b>{{ "%+.4f"|format(reference.paired.macro_14.delta) }}</b> [{{ "%+.4f"|format(reference.paired.macro_14.ci[0]) }}, {{ "%+.4f"|format(reference.paired.macro_14.ci[1]) }}], p(Δ≤0) = {{ "%.3f"|format(reference.paired.macro_14.p_one_sided) }} (парний bootstrap по пацієнтах){% elif reference.run %}з {{ reference.role_uk }} {{ reference.run }} (без парного CI: {{ reference.error }}){% else %}немає опорного рану{% endif %}</dd>
+  <dt>Пороги</dt><dd>{{ thresholds_source }}</dd>
+  <dt>Передбачення</dt><dd>{{ pred_meta.eval_transform or "predictions_val.npz" }}</dd>
+</dl>
+<h3>Ключові гіперпараметри{% if cfg_reconstructed %} <span class="note">(реконструйовано: у рані немає config.yaml)</span>{% endif %}</h3>
+<div class="tablewrap"><table><tbody>
+{% for k, v in hparams.items() %}<tr><td>{{ k }}</td><td>{{ v }}</td></tr>
+{% endfor %}</tbody></table></div>
+
+<h2 id="data">2. Дані</h2>
+<dl class="meta">
+  <dt>Режим міток</dt><dd>{{ regime }}{% if regime == "u_ones_contaminated" %} (train частково U-Ones, оцінка на відновлених мітках){% endif %}</dd>
+  <dt>Невизначені (-1)</dt><dd>{{ uncertain_policy }}, маскуються в лосі та метриках</dd>
+  <dt>Розмір входу</dt><dd>{{ img_size }} px (LongestMaxSize + Pad)</dd>
+  <dt>md5 сплітів</dt><dd>{% for k, v in split_md5.items() %}{{ k }}: <code>{{ v }}</code><br>{% endfor %}</dd>
+</dl>
+<div class="tablewrap"><table><thead><tr><th>Спліт</th><th>Знімків</th><th>Пацієнтів</th></tr></thead><tbody>
+{% for s, v in stats.items() %}<tr><td>{{ s }}</td><td>{{ v.rows }}</td><td>{{ v.patients }}</td></tr>
+{% endfor %}</tbody></table></div>
+{% for f in figs if f.id == "F15" %}<figure><img src="{{ f.path|b64 }}" alt="{{ f.title }}"><figcaption>{{ f.id }}. {{ f.title }}</figcaption></figure>{% endfor %}
+
+<h2 id="train">3. Навчання</h2>
+<p>Епох виконано: <b>{{ epochs_run }}</b> з {{ epochs_planned }}{% if epochs_run < epochs_planned %} (early stop){% endif %} · best epoch: <b>{{ best_epoch }}</b>{% if history.img_per_sec %} · швидкість ≈ {{ "%.0f"|format(history.img_per_sec) }} img/s{% endif %}</p>
+{% for f in figs if f.id in ("F1", "F2", "F3", "F4") %}
+{% if f.path %}<figure><img src="{{ f.path|b64 }}" alt="{{ f.title }}"><figcaption>{{ f.id }}. {{ f.title }}{% if f.note %}: {{ f.note }}{% endif %}</figcaption></figure>
+{% else %}<p class="note">{{ f.id }}. {{ f.title }}: {{ f.note }}</p>{% endif %}
+{% endfor %}
+
+<h2 id="val">4. Результати на val</h2>
+<div class="tablewrap"><table>
+<thead><tr><th>Клас</th><th>AUROC</th><th>95% CI</th><th>AUPRC</th><th>Поширеність</th><th>n=1</th><th>-1 (маска)</th><th>Поріг</th><th>Чутл.</th><th>Специф.</th><th>PPV</th><th>F1</th><th>{% if calibration %}ECE до -> після*{% else %}ECE{% endif %}</th>{% if calibration %}<th>Параметри</th>{% endif %}</tr></thead>
+<tbody>
+{% for r in rows %}<tr><td>{{ r.name_uk }}</td><td class="{{ 'low' if r.auroc and r.auroc < 0.7 }}">{{ r.auroc|f4 }}</td><td>{{ r.ci|ci }}</td><td>{{ r.auprc|f3 }}</td><td>{{ r.prevalence|pct }}</td><td>{{ r.n_pos }}</td><td>{{ r.n_uncertain }}</td><td>{{ r.threshold|f3 }}</td><td>{{ r.sensitivity|f3 }}</td><td>{{ r.specificity|f3 }}</td><td>{{ r.ppv|f3 }}</td><td>{{ r.f1|f3 }}</td>{% if calibration %}<td>{{ r.ece_before|f3 }} -> {{ r.ece_after_cv|f3 }}</td><td>{{ r.calib_param }}</td>{% else %}<td>{{ r.ece|f3 }}</td>{% endif %}</tr>
+{% endfor %}</tbody></table></div>
+<p class="note">AUROC/AUPRC рахуються лише на впевнених мітках (-1 виключено). CI: bootstrap по пацієнтах (subject_id). Червоним: AUROC &lt; 0.70.</p>
+{% if calibration %}
+<h3>Калібрування ймовірностей ({{ calibration.method_uk }})</h3>
+<div class="kpis">
+  <div class="kpi"><div class="v">{{ calibration.mean.ece_before|f3 }} -> {{ calibration.mean.ece_after_crossfit|f3 }}</div><div class="l">Середній ECE до -> після (крос-фіт по пацієнтах val)*</div></div>
+  <div class="kpi"><div class="v">{{ calibration.mean.ece_after_insample|f3 }}</div><div class="l">ECE після, in-sample (оптимістично)</div></div>
+  <div class="kpi"><div class="v">{{ calibration.mean.nll_before|f4 }} -> {{ calibration.mean.nll_after|f4 }}</div><div class="l">Середній NLL (BCE) до -> після</div></div>
+</div>
+<p class="note">* Параметри підібрано на val; чесний ECE «після» рахується out-of-fold: параметри для половини пацієнтів підбираються на іншій половині. Перетворення монотонне, тож AUROC не змінюється; пороги й ймовірності в таблиці та в API наведено на відкаліброваній шкалі. Temperature: p = σ(z/T), T &gt; 1: модель була надто впевнена. Platt: p = σ(a·z + b), b виправляє зсув.</p>
+{% endif %}
+{% for f in figs if f.id in ("F5", "F6", "F7a", "F7b", "F8", "F9", "F10", "F11", "F12", "F14", "F16") %}
+{% if f.path %}<figure><img src="{{ f.path|b64 }}" alt="{{ f.title }}"><figcaption>{{ f.id }}. {{ f.title }}{% if f.note %}: {{ f.note }}{% endif %}</figcaption></figure>
+{% else %}<p class="note">{{ f.id }}. {{ f.title }}: {{ f.note }}</p>{% endif %}
+{% endfor %}
+
+<h2 id="cam">5. Пояснюваність (F13, {{ cam_method|upper }})</h2>
+{% if cam_note %}<p class="note">{{ cam_note }}</p>{% endif %}
+{% if cam_figs %}<p class="note">Для 6 ключових класів: до 3 TP, 2 FP, 2 FN з val, вибір детермінований за ймовірністю. Шар: останній блок бекбону.</p>
+<div class="gallery">{% for c in cam_figs %}<figure><img src="{{ c.path|b64 }}" alt="Grad-CAM {{ c.class }}"><figcaption>{{ c.class|uk }}</figcaption></figure>{% endfor %}</div>
+{% else %}<p class="note">Grad-CAM не будувався (--no-cam або немає jpg_path у predictions_val.npz).</p>{% endif %}
+
+<h2 id="concl">6. Автоматичні висновки</h2>
+<ul class="concl">{% for c in conclusions %}<li>{{ c }}</li>{% endfor %}</ul>
+
+{% if test %}
+<h2 id="test">7. FINAL: test</h2>
+<p>Test використано один раз для фінального звіту. Macro (14): <b>{{ test.macro_14|f4 }}</b> · core-12: {{ test.macro_12|f4 }} · n = {{ test.n }}</p>
+<div class="tablewrap"><table><thead><tr><th>Клас</th><th>AUROC</th><th>AUPRC</th><th>Чутл.</th><th>Специф.</th></tr></thead><tbody>
+{% for r in test.rows %}<tr><td>{{ r.name_uk }}</td><td>{{ r.auroc|f4 }}</td><td>{{ r.auprc|f3 }}</td><td>{{ r.sensitivity|f3 }}</td><td>{{ r.specificity|f3 }}</td></tr>
+{% endfor %}</tbody></table></div>
+{% endif %}
+</main>
+</body>
+</html>

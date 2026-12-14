@@ -1,0 +1,10 @@
+defaults: [experiment/cs_photoaug_ft055]
+experiment:
+  tag: photoaug_ft055_parentprop
+  description: run_059 recipe on labels with propagated blank parents, initialized from run_059 weights
+paths:
+  splits_root: data/processed/splits/strict_v2_parentprop
+data:
+  split: strict_v2_parentprop
+model:
+  init_from: runs/run_059_convnext_small_photoaug_ft055/best.pth

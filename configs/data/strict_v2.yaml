@@ -1,0 +1,10 @@
+data:
+  split: strict_v2
+  train_csv: strict_train.csv
+  val_csv: strict_val.csv
+  test_csv: strict_test.csv
+  uncertain_policy: ignore
+  img_size: 256
+  clahe_clip_train: 2.5
+  clahe_clip_eval: 2.0
+  limit: null

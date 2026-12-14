@@ -1,7 +1,0 @@
-model:
-  arch: tf_efficientnetv2_s       # timm, ваги in21k_ft_in1k (efficientnetv2_rw_s — альтернатива, ra2_in1k)
-  pretrained: true
-  dropout: 0.2
-  drop_path_rate: 0.2             # stochastic depth (timm EfficientNet підтримує)
-  backbone_lr_mult: 0.35          # як для densenet121 (нових ранів з EfficientNetV2 раніше не було)
-  backbone_wd_mult: 1.0

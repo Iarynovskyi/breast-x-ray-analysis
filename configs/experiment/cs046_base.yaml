@@ -1,0 +1,9 @@
+defaults: [experiment/convnext_small_ema]
+experiment:
+  tag: cs046
+  description: рецепт run_046 (EMA, bb_lr x0.3, gamma_neg 2) + Platt
+model:
+  backbone_lr_mult: 0.3
+train:
+  asl_gamma_neg: 2.0
+  temperature: platt

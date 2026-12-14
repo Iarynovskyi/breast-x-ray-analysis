@@ -1,0 +1,13 @@
+defaults: [experiment/chexpert_pretrain_convnext_small, model/convnextv2_tiny]
+experiment:
+  tag: chexpert_pre
+  description: convnextv2_tiny pretrain on CheXpert-v1.0-small (run_048 recipe, 5 epochs)
+model:
+  backbone_lr_mult: 0.3
+  drop_path_rate: 0.3
+train:
+  epochs: 5
+  batch_size: 16
+  accum_steps: 4
+  warmup_epochs: 1
+  patience: 2

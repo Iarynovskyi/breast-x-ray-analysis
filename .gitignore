@@ -1,27 +1,43 @@
-# ---- IDE / інструменти ----
+# IDE and tools
 .idea/
+.vscode/
+.DS_Store
+.aider*
+_audit/
 
-# ---- Python ----
+# Python
 .venv/
 venv/
 __pycache__/
 *.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
 
-# ---- Секрети (облікові дані PhysioNet) — НІКОЛИ не комітити ----
+# Secrets
 .env
 .env.*
 .netrc
 _netrc
 
-# ---- Ваги моделей ----
+# Data, weights and run artifacts (PhysioNet DUA: never commit)
+/data/
+/runs/
+/models/
+/weights/
+/export/
+/logs/
+*.jpg
+*.jpeg
+*.png
+*.dcm
 *.pth
 *.pt
 *.ckpt
-
-**/_audit/
-
-# службові нотатки — лише локально
-docs/tasks/
-docs/REFACTOR_PLAN.md
-docs/reports/*.md
-.DS_Store
+*.onnx
+*.txt
+!requirements/*.txt
+*.log
+wget-log*

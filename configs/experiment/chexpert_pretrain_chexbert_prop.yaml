@@ -1,0 +1,10 @@
+defaults: [experiment/chexpert_pretrain_convnext_small]
+experiment:
+  tag: chexpert_pre8_chexbert
+  description: run_054 recipe on CheXbert labels with propagated parents
+paths:
+  chexpert_splits_root: data/processed/splits/chexpert_v1_chexbert_prop
+data:
+  split: chexpert_v1_chexbert_prop
+train:
+  epochs: 8

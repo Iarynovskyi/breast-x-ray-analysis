@@ -1,0 +1,4 @@
+paths:
+  chexpert_root: data/raw/chexpert
+  chexpert_images_root: data/interim/chexpert_256
+  chexpert_splits_root: data/processed/splits/chexpert_v1

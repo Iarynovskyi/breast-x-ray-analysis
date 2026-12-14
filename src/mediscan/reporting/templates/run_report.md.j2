@@ -1,0 +1,91 @@
+# Звіт рану {{ run }}
+
+> **Не публікувати** (PhysioNet DUA): звіт і `figures/gradcam/` містять похідні зображення MIMIC-CXR.
+
+{{ arch }} · експеримент `{{ experiment }}` · згенеровано {{ generated_at }} · оцінка лише на **val**{% if final %} + FINAL test{% endif %}
+
+
+| Метрика (val) | Значення | 95% CI |
+|---|---|---|
+| Macro AUROC (14) | **{{ summary.macro_14|f4 }}** | {{ summary.ci_macro_14|ci }} |
+| Core-12 | {{ summary.macro_12|f4 }} | {{ summary.ci_macro_12|ci }} |
+{% if summary.macro_14_consistent is not none %}| Macro-14 consistent* | {{ summary.macro_14_consistent|f4 }} | core-12 {{ summary.macro_12_consistent|f4 }} |
+{% endif %}| Weighted AUROC | {{ summary.weighted_14|f4 }} | {{ summary.ci_weighted_14|ci }} |
+| Знімків / пацієнтів | {{ summary.n }} / {{ summary.patients }} | |
+
+## 1. Шапка
+{% if members %}- Ансамбль: {{ members|join(', ') }}
+{% endif %}- Ран: `{{ run }}`, архітектура `{{ arch }}`, дата ваг {{ date }}{% if duration %}, тривалість {{ duration }}{% endif %}
+
+- Git: {{ git or "н/д" }} · GPU: {{ gpu or "н/д" }}
+- Поточна модель: {% if active.run %}{{ active.run }} ({{ active.arch }}, val {{ active.val_auroc }}){% if active.is_this_run %}, **це цей ран**{% if active.previous %} (попередній: {{ active.previous }}){% endif %}{% endif %}{% else %}немає{% endif %}
+
+- Порівняння: {% if reference.paired %}з {{ reference.role_uk }} {{ reference.run }}: Δ macro {{ "%+.4f"|format(reference.paired.macro_14.delta) }} [{{ "%+.4f"|format(reference.paired.macro_14.ci[0]) }}, {{ "%+.4f"|format(reference.paired.macro_14.ci[1]) }}], p(Δ≤0) = {{ "%.3f"|format(reference.paired.macro_14.p_one_sided) }} (парний bootstrap){% elif reference.run %}з {{ reference.role_uk }} {{ reference.run }} (без парного CI: {{ reference.error }}){% else %}немає опорного рану{% endif %}
+
+- Пороги: {{ thresholds_source }}
+- Гіперпараметри{% if cfg_reconstructed %} (реконструйовано: у рані немає config.yaml){% endif %}:
+
+| Параметр | Значення |
+|---|---|
+{% for k, v in hparams.items() %}| {{ k }} | {{ v }} |
+{% endfor %}
+
+## 2. Дані
+- Режим міток: `{{ regime }}`{% if regime == "u_ones_contaminated" %} (train частково U-Ones, оцінка на відновлених мітках){% endif %}
+
+- Невизначені (-1): `{{ uncertain_policy }}`; вхід {{ img_size }} px
+{% for s, v in stats.items() %}- {{ s }}: {{ v.rows }} знімків, {{ v.patients }} пацієнтів
+{% endfor %}
+
+{% for f in figs if f.id == "F15" %}![{{ f.id }}]({{ f.path|rel }})
+{% endfor %}
+
+## 3. Навчання
+Епох: {{ epochs_run }} з {{ epochs_planned }} · best epoch {{ best_epoch }}
+
+{% for f in figs if f.id in ("F1", "F2", "F3", "F4") %}
+{% if f.path %}![{{ f.id }}. {{ f.title }}]({{ f.path|rel }}){% if f.note %}
+
+*{{ f.note }}*{% endif %}
+
+{% else %}*{{ f.id }}. {{ f.title }}: {{ f.note }}*
+
+{% endif %}
+{% endfor %}
+
+## 4. Результати на val
+
+| Клас | AUROC | 95% CI | AUPRC | Поширеність | Поріг | Чутл. | Специф. | PPV | F1 | {% if calibration %}ECE до -> після (крос-фіт) | Параметри{% else %}ECE{% endif %} |
+|---|---|---|---|---|---|---|---|---|---|---|{% if calibration %}---|{% endif %}
+{% for r in rows %}| {{ r.name_uk }} | {{ r.auroc|f4 }} | {{ r.ci|ci }} | {{ r.auprc|f3 }} | {{ r.prevalence|pct }} | {{ r.threshold|f3 }} | {{ r.sensitivity|f3 }} | {{ r.specificity|f3 }} | {{ r.ppv|f3 }} | {{ r.f1|f3 }} | {% if calibration %}{{ r.ece_before|f3 }} -> {{ r.ece_after_cv|f3 }} | {{ r.calib_param }}{% else %}{{ r.ece|f3 }}{% endif %} |
+{% endfor %}
+
+{% if calibration %}
+**Калібрування ({{ calibration.method_uk }}):** ECE {{ calibration.mean.ece_before|f3 }} -> {{ calibration.mean.ece_after_crossfit|f3 }} (крос-фіт по пацієнтах; in-sample {{ calibration.mean.ece_after_insample|f3 }}), NLL {{ calibration.mean.nll_before|f4 }} -> {{ calibration.mean.nll_after|f4 }}. AUROC не змінюється; пороги на відкаліброваній шкалі.
+
+{% endif %}
+{% for f in figs if f.id in ("F5", "F6", "F7a", "F7b", "F8", "F9", "F10", "F11", "F12", "F14", "F16") %}
+{% if f.path %}![{{ f.id }}. {{ f.title }}]({{ f.path|rel }}){% if f.note %}
+
+*{{ f.note }}*{% endif %}
+
+{% else %}*{{ f.id }}. {{ f.title }}: {{ f.note }}*
+
+{% endif %}
+{% endfor %}
+
+## 5. Пояснюваність (F13, {{ cam_method|upper }})
+{% if cam_note %}*{{ cam_note }}*
+
+{% endif %}{% for c in cam_figs %}![{{ c.class }}]({{ c.path|rel }})
+{% else %}*Grad-CAM не будувався.*
+{% endfor %}
+
+## 6. Автоматичні висновки
+{% for c in conclusions %}- {{ c }}
+{% endfor %}
+{% if test %}
+
+## 7. FINAL: test
+Macro (14): **{{ test.macro_14|f4 }}** · core-12 {{ test.macro_12|f4 }} · n = {{ test.n }}
+{% endif %}

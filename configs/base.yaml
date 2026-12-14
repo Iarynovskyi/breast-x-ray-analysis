@@ -1,0 +1,21 @@
+paths:
+  data_root: data
+  images_root: data/raw/mimic-cxr-jpg/files
+  raw_root: data/raw/mimic-cxr-jpg
+  splits_root: data/processed/splits/strict_v2
+  nlp_root: data/processed/nlp
+  interim_root: data/interim
+  runs_root: runs
+  models_root: models
+  logs_root: logs
+
+runtime:
+  seed: 42
+  device: auto
+  num_workers: 2
+  deterministic: false
+  cudnn_benchmark: false
+
+logging:
+  level: INFO
+  console: true

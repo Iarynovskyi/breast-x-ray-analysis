@@ -1,0 +1,10 @@
+defaults: [experiment/cs_photoaug_ft055]
+experiment:
+  tag: photoaug_chexbert
+  description: run_059 recipe on CheXbert labels with propagated parents, initialized from run_061
+paths:
+  splits_root: data/processed/splits/strict_v2_chexbert_prop
+data:
+  split: strict_v2_chexbert_prop
+model:
+  init_from: runs/run_061_convnext_small_chexpert_pre8_chexbert/best.pth

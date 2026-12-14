@@ -1,0 +1,19 @@
+train:
+  epochs: 14
+  batch_size: 16
+  lr: 1.0e-4
+  weight_decay: 1.0e-4
+  accum_steps: 4
+  warmup_epochs: 2
+  head_warmup_lr_mult: 5.0
+  eta_min: 1.0e-5
+  patience: 4
+  loss: asl
+  asl_gamma_neg: 3.0
+  asl_gamma_pos: 0.0
+  asl_clip: 0.05
+  test_batch_size: 16
+  ema: false
+  ema_decay: 0.999
+  ema_warmup: false
+  temperature: platt

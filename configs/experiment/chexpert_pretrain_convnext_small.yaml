@@ -1,0 +1,11 @@
+defaults: [experiment/cs046_base, data/chexpert_small]
+experiment:
+  tag: chexpert_pre
+  description: convnext_small pretrain on CheXpert-v1.0-small (run_046 recipe, 5 epochs)
+data:
+  sources: [chexpert]
+  val_source: chexpert
+train:
+  epochs: 5
+  warmup_epochs: 1
+  patience: 2

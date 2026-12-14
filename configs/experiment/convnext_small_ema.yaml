@@ -1,0 +1,14 @@
+defaults: [data/strict_v2, model/convnext_small, train/asl_default]
+experiment:
+  tag: ema
+  description: convnext_small + EMA 0.999, 10 епох, drop_path 0.3, temperature scaling
+model:
+  drop_path_rate: 0.3
+train:
+  epochs: 10
+  batch_size: 16
+  lr: 1.0e-4
+  ema: true
+  ema_decay: 0.999
+  ema_warmup: false
+  temperature: per_class
